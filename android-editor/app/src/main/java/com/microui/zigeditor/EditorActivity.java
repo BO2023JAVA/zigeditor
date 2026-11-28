@@ -23,6 +23,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageButton;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.PopupMenu;
 import android.widget.ScrollView;
@@ -167,6 +168,8 @@ public class EditorActivity extends ThemedActivity implements DrawerRootLayout.L
             Toast.makeText(this, "TextMate 初始化失败：" + e, Toast.LENGTH_LONG).show();
         }
         EditorSettings.applyAll(editor, this);
+        // 长按文本的工具条里追加「翻译」（默认只有全选/复制/粘贴/长选/剪切）
+        setupTranslateAction();
 
         // 底部字符快捷键区：点击插入到光标处
         CharKeyBar charBar = findViewById(R.id.char_bar);
@@ -1682,5 +1685,210 @@ public class EditorActivity extends ThemedActivity implements DrawerRootLayout.L
 
     private int dp(int v) {
         return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    // ---------------------------------------------------------------- 翻译
+
+    /**
+     * 在长按选中的文本工具条里追加「翻译」按钮。
+     * sora-editor 的工具条是固定布局（全选/复制/粘贴/长选/剪切），这里往它的横排里再插一个按钮。
+     */
+    private void setupTranslateAction() {
+        try {
+            io.github.rosemoe.sora.widget.component.EditorTextActionWindow win =
+                    editor.getComponent(io.github.rosemoe.sora.widget.component.EditorTextActionWindow.class);
+            View root = win.getView();
+            if (root == null) return;
+            View hv = root.findViewById(io.github.rosemoe.sora.R.id.panel_hv);
+            if (!(hv instanceof ViewGroup) || ((ViewGroup) hv).getChildCount() == 0) return;
+            ViewGroup row = (ViewGroup) ((ViewGroup) hv).getChildAt(0);
+
+            ImageButton btn = new ImageButton(this);
+            int size = dp(45);
+            row.addView(btn, new android.widget.LinearLayout.LayoutParams(size, size));
+            btn.setImageResource(R.drawable.ic_translate);
+            // 和库自带按钮同样的点按波纹与图标颜色
+            android.util.TypedValue tv = new android.util.TypedValue();
+            if (getTheme().resolveAttribute(android.R.attr.selectableItemBackground, tv, true)) {
+                btn.setBackgroundResource(tv.resourceId);
+            }
+            btn.setColorFilter(editor.getColorScheme().getColor(
+                    io.github.rosemoe.sora.widget.schemes.EditorColorScheme.TEXT_ACTION_WINDOW_ICON_COLOR));
+            btn.setContentDescription("翻译选中文本（长按设置）");
+            btn.setOnClickListener(v -> translateSelection());
+            // 长按：翻译服务设置（默认免费匿名，可填邮箱提升每日额度）
+            btn.setOnLongClickListener(v -> {
+                showTranslateSettings();
+                return true;
+            });
+        } catch (Exception ignored) {
+            // 库结构变化时静默放弃，不影响编辑
+        }
+    }
+
+    /** 长按翻译按钮：选择翻译服务。默认免费匿名（约 5000 字符/天），可填邮箱升到约 50000 字符/天。 */
+    private void showTranslateSettings() {
+        final SharedPreferences p = EditorSettings.prefs(this);
+        final String savedEmail = p.getString("translateEmail", "");
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(20);
+        box.setPadding(pad, dp(8), pad, 0);
+
+        final android.widget.RadioGroup group = new android.widget.RadioGroup(this);
+        android.widget.RadioButton free = new android.widget.RadioButton(this);
+        free.setText("免费版 · 匿名（约 5000 字符/天）");
+        free.setId(1);
+        android.widget.RadioButton boosted = new android.widget.RadioButton(this);
+        boosted.setText("免费版 + 邮箱（约 50000 字符/天）");
+        boosted.setId(2);
+        group.addView(free);
+        group.addView(boosted);
+
+        final EditText email = new EditText(this);
+        email.setHint("邮箱（选填）");
+        email.setSingleLine(true);
+        email.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        email.setText(savedEmail);
+        email.setEnabled(!savedEmail.isEmpty());
+        group.check(savedEmail.isEmpty() ? 1 : 2);
+        group.setOnCheckedChangeListener((g, id) -> email.setEnabled(id == 2));
+
+        TextView note = new TextView(this);
+        note.setText("两种都是免费，邮箱只为把每日额度从约 5000 字符提到约 50000 字符，不需要注册或验证。"
+                + "额度按出口 IP 计算（同网络设备共用），超出后当天会翻译失败；邮箱会随请求发给服务方作为身份标识。");
+        note.setTextSize(12);
+        note.setTextColor(ThemeSettings.color(this, R.attr.palette_on_surface_variant));
+        LinearLayout.LayoutParams noteLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        noteLp.topMargin = dp(8);
+
+        box.addView(group);
+        box.addView(email);
+        box.addView(note, noteLp);
+
+        new AlertDialog.Builder(this)
+                .setTitle("翻译设置")
+                .setView(box)
+                .setPositiveButton("保存", (d, w) -> {
+                    String mail = group.getCheckedRadioButtonId() == 2
+                            ? email.getText().toString().trim() : "";
+                    if (!mail.isEmpty() && !mail.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
+                        Toast.makeText(this, "邮箱格式不正确，已保持免费版", Toast.LENGTH_LONG).show();
+                        mail = "";
+                    }
+                    p.edit().putString("translateEmail", mail).apply();
+                    Toast.makeText(this, mail.isEmpty()
+                            ? "已启用免费版 · 匿名（约 5000 字符/天）"
+                            : "已启用免费版 + 邮箱（约 50000 字符/天）",
+                            Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 选中文本：英文译中文，含中文则译英文。 */
+    private void translateSelection() {
+        if (editor == null) return;
+        io.github.rosemoe.sora.text.Cursor c = editor.getCursor();
+        int from = Math.min(c.getLeft(), c.getRight());
+        int to = Math.max(c.getLeft(), c.getRight());
+        String text = to > from ? editor.getText().subSequence(from, to).toString() : "";
+        if (text.trim().isEmpty()) {
+            Toast.makeText(this, "请先选中要翻译的文本", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        boolean chinese = text.matches("(?s).*[\\u4e00-\\u9fff].*");
+        final String src = chinese ? "zh-CN" : "en";
+        final String dst = chinese ? "en" : "zh-CN";
+
+        final AlertDialog progress = new AlertDialog.Builder(this)
+                .setTitle("翻译")
+                .setMessage("翻译中…")
+                .setNegativeButton("取消", null)
+                .create();
+        progress.show();
+        new Thread(() -> {
+            try {
+                String out = translateText(text, src, dst);
+                runOnUiThread(() -> {
+                    if (!progress.isShowing()) return;
+                    progress.dismiss();
+                    showTranslation(text, out, src, dst);
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    if (progress.isShowing()) progress.dismiss();
+                    Toast.makeText(this, "翻译失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+                });
+            }
+        }, "translate").start();
+    }
+
+    /** 弹窗展示译文 + 原文，可一键复制译文。 */
+    private void showTranslation(String raw, String translated, String src, String dst) {
+        String title = "en".equals(src) ? "翻译（英 → 中）" : "翻译（中 → 英）";
+        String body = raw.length() > 800 ? raw.substring(0, 800) + "…" : raw;
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(translated + "\n\n原文：\n" + body)
+                .setPositiveButton("复制译文", (d, w) -> {
+                    android.content.ClipboardManager cm =
+                            (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (cm != null) cm.setPrimaryClip(
+                            android.content.ClipData.newPlainText("translation", translated));
+                    Toast.makeText(this, "译文已复制", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    /** 分段翻译：MyMemory 单次限制 500 字节左右，按 400 字符切块，尽量在空白处断开。 */
+    private String translateText(String text, String src, String dst) throws IOException {
+        StringBuilder sb = new StringBuilder();
+        int i = 0;
+        while (i < text.length()) {
+            int end = Math.min(text.length(), i + 400);
+            if (end < text.length()) {
+                int cut = Math.max(text.lastIndexOf('\n', end), text.lastIndexOf(' ', end));
+                if (cut > i + 40) end = cut + 1;
+            }
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(translateChunk(text.substring(i, end), src, dst));
+            i = end;
+        }
+        return sb.toString();
+    }
+
+    private String translateChunk(String q, String src, String dst) throws IOException {
+        String mail = EditorSettings.prefs(this).getString("translateEmail", "");
+        String url = "https://api.mymemory.translated.net/get?q=" + URLEncoder.encode(q, "UTF-8")
+                + "&langpair=" + src + "%7C" + dst
+                + (mail.isEmpty() ? "" : "&de=" + URLEncoder.encode(mail, "UTF-8"));
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        conn.setConnectTimeout(8000);
+        conn.setReadTimeout(15000);
+        conn.setRequestProperty("User-Agent", "ZigEditor");
+        try {
+            java.io.InputStream in = conn.getInputStream();
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+            in.close();
+            org.json.JSONObject o;
+            try {
+                o = new org.json.JSONObject(new String(bos.toByteArray(), StandardCharsets.UTF_8));
+            } catch (org.json.JSONException e) {
+                throw new IOException("翻译服务返回格式异常");
+            }
+            String t = o.optJSONObject("responseData") == null ? ""
+                    : o.optJSONObject("responseData").optString("translatedText", "").trim();
+            if (t.isEmpty()) throw new IOException(o.optString("responseDetails", "翻译服务没有返回结果"));
+            return t;
+        } finally {
+            conn.disconnect();
+        }
     }
 }

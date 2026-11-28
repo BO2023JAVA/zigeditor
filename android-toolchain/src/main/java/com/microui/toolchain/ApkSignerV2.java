@@ -3,12 +3,17 @@ package com.microui.toolchain;
 import com.android.apksig.ApkSigner;
 import com.android.apksig.ApkVerifier;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.security.Key;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.cert.X509Certificate;
 import java.util.Collections;
+import java.util.Enumeration;
 import java.util.List;
 
 /**
@@ -37,15 +42,54 @@ public final class ApkSignerV2 {
 
     /** 从 PKCS12 文件加载密钥对（keytool -genkeypair -storetype PKCS12 产物）。 */
     public static KeyEntry loadPkcs12(File p12, char[] password) throws Exception {
+        try (FileInputStream in = new FileInputStream(p12)) {
+            return loadPkcs12(in, password, null, null);
+        }
+    }
+
+    /**
+     * 从 PKCS12 流加载指定别名的密钥对。
+     * alias 为空时取库里第一个条目；keyPass 为空时与库口令相同。
+     */
+    public static KeyEntry loadPkcs12(InputStream in, char[] storePass, String alias,
+                                      char[] keyPass) throws Exception {
         KeyStore ks = KeyStore.getInstance("PKCS12");
-        try (FileInputStream in = new FileInputStream(p12)) { ks.load(in, password); }
-        String alias = ks.aliases().nextElement();
-        return new KeyEntry((PrivateKey) ks.getKey(alias, password),
-                (X509Certificate) ks.getCertificate(alias));
+        ks.load(in, storePass);
+        String use = alias;
+        if (use == null || use.isEmpty() || !ks.containsAlias(use)) {
+            if (use != null && !use.isEmpty()) throw new IOException("签名别名不存在：" + use);
+            Enumeration<String> all = ks.aliases();
+            if (!all.hasMoreElements()) throw new IOException("签名文件里没有密钥");
+            use = all.nextElement();
+        }
+        Key k = ks.getKey(use, keyPass != null ? keyPass : storePass);
+        if (!(k instanceof PrivateKey)) throw new IOException("别名 " + use + " 不是私钥");
+        java.security.cert.Certificate cert = ks.getCertificate(use);
+        if (!(cert instanceof X509Certificate)) throw new IOException("别名 " + use + " 缺少证书");
+        return new KeyEntry(use, (PrivateKey) k, (X509Certificate) cert);
+    }
+
+    /** 从内存字节加载密钥对（自动识别 JKS / PKCS12），供「导入签名」先校验后落盘。 */
+    public static KeyEntry fromBytes(byte[] data, char[] storePass, String alias,
+                                     char[] keyPass) throws Exception {
+        if (data == null || data.length == 0) throw new IOException("签名文件为空");
+        if (JksKeyStore.isJks(data)) {
+            return JksKeyStore.read(data, storePass, alias, keyPass);
+        }
+        try (ByteArrayInputStream in = new ByteArrayInputStream(data)) {
+            return loadPkcs12(in, storePass, alias, keyPass);
+        }
     }
 
     public static final class KeyEntry {
-        public final PrivateKey key; public final X509Certificate cert;
-        KeyEntry(PrivateKey k, X509Certificate c) { key = k; cert = c; }
+        public final String alias;
+        public final PrivateKey key;
+        public final X509Certificate cert;
+
+        KeyEntry(String alias, PrivateKey k, X509Certificate c) {
+            this.alias = alias;
+            key = k;
+            cert = c;
+        }
     }
 }

@@ -30,6 +30,7 @@ import com.microui.toolchain.AndroidToolchain;
 import com.microui.toolchain.ApkInstaller;
 import com.microui.toolchain.BuildPipeline;
 import com.microui.toolchain.BuildProfile;
+import com.microui.toolchain.ApkSignerV2;
 import com.microui.toolchain.ProotRunner;
 import com.microui.toolchain.PackageManager;
 
@@ -912,9 +913,11 @@ public class TerminalActivity extends ThemedActivity {
     private void askInstall(File template, File so, File projectDir) {
         String[] meta = projectMeta(projectDir);
         final File icon = resolveAppIcon(projectDir, meta[2]);
+        final String signName = com.microui.zigeditor.KeystoreStore.projectKeystore(projectDir);
         String msg = "是否把 libmicrozig.so 打进模板 APK，签名并安装？";
         if (meta[1] != null) msg += "\n应用名称：" + meta[1];
         if (meta[0] != null) msg += "\n包名：" + meta[0];
+        msg += "\n签名：" + (signName != null ? signName : "内置调试签名");
         if (icon != null) {
             boolean missing = meta[2] != null && !new File(projectDir, meta[2]).isFile();
             msg += "\n图标：" + (missing ? "默认（未找到 " + meta[2] + "）" : icon.getName());
@@ -930,8 +933,9 @@ public class TerminalActivity extends ThemedActivity {
                     }
                     new Thread(() -> {
                         try {
+                            ApkSignerV2.KeyEntry key = resolveSignKey(projectDir);
                             File apk = BuildPipeline.buildAndInstall(this, template, so,
-                                    meta[0], meta[1], icon, step -> log("[打包] " + step));
+                                    meta[0], meta[1], icon, key, step -> log("[打包] " + step));
                             lastSignedApk = apk;
                             log("[完成] " + apk);
                         } catch (Exception e) {
@@ -941,6 +945,20 @@ public class TerminalActivity extends ThemedActivity {
                 })
                 .setNegativeButton("稍后", null)
                 .show();
+    }
+
+    /** 项目指定了签名时加载它；未指定或不可用返回 null（用内置调试签名）。 */
+    private ApkSignerV2.KeyEntry resolveSignKey(File projectDir) {
+        String name = com.microui.zigeditor.KeystoreStore.projectKeystore(projectDir);
+        if (name == null) return null;
+        try {
+            ApkSignerV2.KeyEntry key = com.microui.zigeditor.KeystoreStore.load(this, name);
+            log("[签名] 使用 " + name + "（别名 " + key.alias + "）");
+            return key;
+        } catch (Exception e) {
+            log("[签名] 无法使用 " + name + "：" + e.getMessage() + "，改用内置调试签名");
+            return null;
+        }
     }
 
     /**

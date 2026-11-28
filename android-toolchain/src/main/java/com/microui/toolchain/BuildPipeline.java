@@ -57,6 +57,13 @@ public final class BuildPipeline {
     public static File repackAndSign(Context c, File templateApk, File so,
                                      String packageName, String appName, File iconFile,
                                      Listener l) throws Exception {
+        return repackAndSign(c, templateApk, so, packageName, appName, iconFile, null, l);
+    }
+
+    /** 同上，signKey 不为空时用它签名（项目自定义签名），否则用内置调试密钥。 */
+    public static File repackAndSign(Context c, File templateApk, File so,
+                                     String packageName, String appName, File iconFile,
+                                     ApkSignerV2.KeyEntry signKey, Listener l) throws Exception {
         if (!templateApk.isFile()) throw new IOException("模板 APK 不存在: " + templateApk);
         if (!so.isFile()) throw new IOException("编译产物不存在: " + so);
 
@@ -95,7 +102,7 @@ public final class BuildPipeline {
         Repacker.repack(templateApk, repl, unsigned);
 
         if (l != null) l.onStep("apksig v2/v3 签名");
-        ApkSignerV2.KeyEntry ke = loadDebugKey(c);
+        ApkSignerV2.KeyEntry ke = signKey != null ? signKey : loadDebugKey(c);
         ApkSignerV2.sign(unsigned, signed, ke.key, ke.cert);
         if (!ApkSignerV2.verify(signed)) throw new IOException("签名校验失败");
         return signed;
@@ -114,7 +121,14 @@ public final class BuildPipeline {
     public static File buildAndInstall(Context c, File templateApk, File so,
                                        String packageName, String appName, File iconFile,
                                        Listener l) throws Exception {
-        File apk = repackAndSign(c, templateApk, so, packageName, appName, iconFile, l);
+        return buildAndInstall(c, templateApk, so, packageName, appName, iconFile, null, l);
+    }
+
+    /** 同上，可用 signKey 指定项目签名。 */
+    public static File buildAndInstall(Context c, File templateApk, File so,
+                                       String packageName, String appName, File iconFile,
+                                       ApkSignerV2.KeyEntry signKey, Listener l) throws Exception {
+        File apk = repackAndSign(c, templateApk, so, packageName, appName, iconFile, signKey, l);
         if (l != null) l.onStep("PackageInstaller 安装");
         ApkInstaller.install(c, apk);
         return apk;
