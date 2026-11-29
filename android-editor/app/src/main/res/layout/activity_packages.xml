@@ -84,17 +84,37 @@
             android:visibility="gone" />
     </FrameLayout>
 
-    <Button
-        android:id="@+id/pkg_zig_top"
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
         android:layout_marginBottom="8dp"
-        android:background="@drawable/m3_button_tonal"
-        android:foreground="?android:attr/selectableItemBackground"
-        android:stateListAnimator="@null"
-        android:text="浏览 Zig 项目"
-        android:textAllCaps="false"
-        android:textColor="?attr/palette_on_secondary_container" />
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/pkg_zig_top"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:background="@drawable/m3_button_tonal"
+            android:foreground="?android:attr/selectableItemBackground"
+            android:stateListAnimator="@null"
+            android:text="浏览 Zig 项目"
+            android:textAllCaps="false"
+            android:textColor="?attr/palette_on_secondary_container" />
+
+        <Button
+            android:id="@+id/pkg_custom_import"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:background="@drawable/m3_button_tonal"
+            android:foreground="?android:attr/selectableItemBackground"
+            android:stateListAnimator="@null"
+            android:text="导入自定义包"
+            android:textAllCaps="false"
+            android:textColor="?attr/palette_on_secondary_container" />
+    </LinearLayout>
 
 </LinearLayout>

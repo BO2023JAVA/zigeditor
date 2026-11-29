@@ -33,6 +33,12 @@ public final class ProotRunner {
     /** 旧版默认 zig 包 id（0.17.0），仅作未设置标记时的兼容回退。 */
     public static final String ZIG_ID = "zig-toolchain";
 
+    /**
+     * 提示符：柔和的蓝灰色（xterm 256 色 110），和纯白的命令输出区分开，
+     * 方便一眼找到每条命令的起始位置。\[ \] 标记这段是控制字符，不占显示宽度。
+     */
+    private static final String PROMPT_PS1 = "\\[\\e[38;5;110m\\]root@ubuntu:\\w# \\[\\e[0m\\] ";
+
     private ProotRunner() {}
 
     private static File microuiRoot(Context c) {
@@ -62,8 +68,7 @@ public final class ProotRunner {
     }
 
     /** 当前生效的 zig 目录：版本标记优先，其次旧版 zig-toolchain，再扫任何已装的 zig-* 包。 */
-    public static File zigDist(Context c) {
-        File pkgs = new File(microuiRoot(c), "pkgs");
+    public static File zigDist(Context c) {        File pkgs = new File(microuiRoot(c), "pkgs");
         String cur = zigCurrentId(c);
         if (!cur.isEmpty()) return new File(pkgs, cur);
         File legacy = new File(pkgs, ZIG_ID);
@@ -84,9 +89,34 @@ public final class ProotRunner {
         return isX86(c) == id.endsWith("-x64");
     }
 
+    /** 供包管理 UI 过滤：索引里同时存在 arm64/x64 条目时，只显示本机可用的那个。 */
+    public static boolean isZigIdForThisDevice(Context c, String id) {
+        return zigIdForAbi(c, id);
+    }
+
     /** 可切换版本的 zig 包 id 约定：zig-toolchain 或 zig-<版本号>。 */
     public static boolean isZigPackageId(String id) {
         return id != null && (id.equals(ZIG_ID) || id.startsWith("zig-"));
+    }
+
+    /**
+     * 除 Ubuntu 运行时和 Zig 之外的用户包。
+     * 安装后统一挂到容器内 /pkgs/&lt;id&gt;，含 bin/ 的包还会自动加进 PATH，
+     * 这样自定义包解压后就能直接在终端和编译命令里使用。
+     */
+    public static List<File> customPackages(Context c) {
+        List<File> out = new ArrayList<>();
+        File[] all = new File(microuiRoot(c), "pkgs").listFiles();
+        if (all == null) return out;
+        Arrays.sort(all, Comparator.comparing(File::getName));
+        for (File d : all) {
+            String id = d.getName();
+            if (!d.isDirectory() || id.startsWith(".")) continue; // 跳过临时/回收目录
+            if (id.equals(ROOTFS_ID) || id.equals(ROOTFS_ID_X64)) continue;
+            if (isZigPackageId(id)) continue;
+            out.add(d);
+        }
+        return out;
     }
 
     /** 当前启用的 zig 版本标记（state/zig-current 存放包 id）；无效或未设置返回 ""。 */
@@ -262,7 +292,7 @@ public final class ProotRunner {
         // 项目放在 ~/projects 下（~ 即 /root），与桌面 Linux 的习惯一致
         binds.add(zigProjects.getAbsolutePath() + ":/root/projects");
         java.util.Map<String, String> env = new java.util.HashMap<>();
-        env.put("PS1", "root@ubuntu:\\w# ");
+        env.put("PS1", PROMPT_PS1);
         // 与 Termux 一致的 ls 配色：目录蓝紫、可执行绿色。
         // 项目目录是 777（方便 App 与终端互写），这里把 ow/tw 拉回普通目录色，避免绿色底块
         env.put("LS_COLORS", "di=01;34:ln=01;36:pi=40;33:so=01;35:do=01;35:bd=40;33;01"
@@ -284,7 +314,7 @@ public final class ProotRunner {
                 + "if [ \"$__zigeditor_rc\" -ne 0 ]; then printf '\\n[失败] 退出码 %s\\n' \"$__zigeditor_rc\"; "
                 + "elif [ -n \"$3\" ]; then printf '\\n%s\\n' \"$3\"; fi; "
                 + "elif [ \"$__zigeditor_rc\" -ne 0 ]; then printf '[失败] 无法进入项目目录\\n'; fi; "
-                + "export PS1='root@ubuntu:\\w# '; "
+                + "export PS1='" + PROMPT_PS1 + "'; "
                 + "exec /bin/bash --rcfile /root/.zigeditor_bashrc -i";
         return base(c, binds, Arrays.asList("/bin/bash", "--norc", "-c", startup, "zigeditor",
                 projectPath == null ? "" : projectPath, runCommand == null ? "" : runCommand,
@@ -298,7 +328,7 @@ public final class ProotRunner {
      * 目录为高亮蓝紫、可执行文件为高亮绿、链接为青色，与 Termux 的默认观感一致。
      */
     private static void writeInteractiveRc(Context c) throws IOException {
-        String content = "PS1='root@ubuntu:\\w# '\n"
+        String content = "PS1='" + PROMPT_PS1 + "'\n"
                 + "alias ls='ls --color=auto'\n"
                 + "alias ll='ls -l --color=auto'\n"
                 + "alias la='ls -A --color=auto'\n"
@@ -478,6 +508,13 @@ public final class ProotRunner {
         args.add("-w"); args.add("/root");
         for (String sys : new String[]{"/dev", "/proc", "/sys"}) { args.add("-b"); args.add(sys); }
         args.add("-b"); args.add(zigDist(c).getAbsolutePath() + ":/opt/zig");
+        // 用户包：挂到 /pkgs/<id>，含 bin/ 的加入 PATH（见下面的 env）
+        List<File> userPkgs = customPackages(c);
+        StringBuilder userPath = new StringBuilder();
+        for (File d : userPkgs) {
+            args.add("-b"); args.add(d.getAbsolutePath() + ":/pkgs/" + d.getName());
+            if (new File(d, "bin").isDirectory()) userPath.append(":/pkgs/").append(d.getName()).append("/bin");
+        }
         for (String b : extraBinds) { args.add("-b"); args.add(b); }
         args.addAll(cmd);
 
@@ -489,7 +526,7 @@ public final class ProotRunner {
                 {"LD_LIBRARY_PATH", nativeDir(c).getAbsolutePath()},
                 {"PROOT_NO_SECCOMP", "1"},
                 {"HOME", "/root"},
-                {"PATH", "/opt/zig:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
+                {"PATH", "/opt/zig" + userPath + ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
                 {"TERM", "xterm-256color"},
                 // 空 PS1：命令提示符由 App 侧打印，避免 shell 再输出一遍
                 {"PS1", ""},

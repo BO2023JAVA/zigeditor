@@ -3,6 +3,7 @@ package com.microui.zigeditor.terminal;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
@@ -13,6 +14,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -189,6 +191,7 @@ public class PackagesActivity extends ThemedActivity {
 
         findViewById(com.microui.zigeditor.R.id.pkg_env_help).setOnClickListener(v -> showEnvDetails());
         findViewById(com.microui.zigeditor.R.id.pkg_zig_top).setOnClickListener(v -> showZigTop());
+        findViewById(com.microui.zigeditor.R.id.pkg_custom_import).setOnClickListener(v -> showCustomImport());
         loadZigDevProgress();
 
         loadIndex();
@@ -436,13 +439,17 @@ public class PackagesActivity extends ThemedActivity {
                 case VERIFYING: return UiState.VERIFYING;
                 case INSTALLING: return UiState.INSTALLING;
                 case FAILED: return UiState.FAILED;
-                case UNINSTALLED: return UiState.UNINSTALLED;
+                // UNINSTALLED 可能是上次卸载中断留下的过期记录（文件其实还在），
+                // 不能让它盖住真实的安装状态，继续按磁盘检查
+                case UNINSTALLED: break;
                 default: break;
             }
         }
         String iv = pm.installedVersion(p.id);
-        if (iv == null) return UiState.NOT_INSTALLED;
-        return iv.equals(p.version) ? UiState.INSTALLED : UiState.UPDATE;
+        if (iv != null) return iv.equals(p.version) ? UiState.INSTALLED : UiState.UPDATE;
+        // 卸载过但还没「完全删除」：保留在列表里，方便继续清理
+        if (j != null && j.phase == PackageJobs.Phase.UNINSTALLED) return UiState.UNINSTALLED;
+        return UiState.NOT_INSTALLED;
     }
 
     /** 未安装的缺失依赖 id 列表（如未装 ubuntu-runtime）。 */
@@ -582,6 +589,7 @@ public class PackagesActivity extends ThemedActivity {
             bar.setVisibility(ProgressBar.GONE);
             if (!pullActive) status.setVisibility(View.GONE);
         }
+        if (importing) updateImportStatus(); // 导入进度常驻，优先于任务提示
     }
 
     // ---------------------------------------------------------------- 行视图
@@ -595,11 +603,39 @@ public class PackagesActivity extends ThemedActivity {
     private void rebuildRows() {
         rows.clear();
         boolean zigAdded = false;
+        Set<String> listed = new HashSet<>();
         for (Pkg p : pkgs) {
+            listed.add(p.id);
             if (isZig(p)) {
                 if (!zigAdded) { rows.add(new Row(null)); zigAdded = true; }
                 continue;
             }
+            rows.add(new Row(p));
+        }
+        // 本地导入/索引外的包也要显示，否则导入完成后列表里找不到
+        for (String id : pm.listInstalled()) {
+            if (listed.contains(id) || ProotRunner.isZigPackageId(id)) continue;
+            if (id.equals("ubuntu-runtime") || id.equals("ubuntu-runtime-x64")) continue;
+            String ver = pm.installedVersion(id);
+            if (ver == null) continue;
+            Pkg p = new Pkg();
+            p.id = id;
+            p.name = id;
+            p.version = ver;
+            rows.add(new Row(p));
+        }
+        // 卸载后尚未「完全删除」的包：保留占位行，直到用户彻底清掉
+        for (PackageJobs.Job j : jobs.jobs()) {
+            if (j.phase != PackageJobs.Phase.UNINSTALLED) continue;
+            String id = j.id;
+            if (listed.contains(id) || ProotRunner.isZigPackageId(id)) continue;
+            if (id.equals("ubuntu-runtime") || id.equals("ubuntu-runtime-x64")) continue;
+            if (pm.installedVersion(id) != null) continue;
+            listed.add(id);
+            Pkg p = new Pkg();
+            p.id = id;
+            p.name = id;
+            p.version = j.version == null ? "" : j.version;
             rows.add(new Row(p));
         }
     }
@@ -660,7 +696,7 @@ public class PackagesActivity extends ThemedActivity {
                 return "失败（可重试）：" + (job == null ? "" : job.error)
                         + (missing.isEmpty() ? "" : "\n需先安装 " + joinIds(missing));
             case UNINSTALLED:
-                return "已卸载";
+                return "已卸载 · 点开可完全删除";
             case UPDATE:
                 return "可更新 " + pm.installedVersion(p.id) + " → " + p.version
                         + "（" + PackageManager.fmtBytes(p.size) + "）";
@@ -753,7 +789,10 @@ public class PackagesActivity extends ThemedActivity {
     /** 索引里的所有 zig 版本，新版本在前。 */
     private List<Pkg> zigPkgs() {
         List<Pkg> out = new ArrayList<>();
-        for (Pkg p : pkgs) if (isZig(p)) out.add(p);
+        // 索引里同一版本常同时有 arm64 与 x64 两条，只显示本机 ABI 可用的那条，
+        // 否则会出现「两个 0.17.1，一个已安装、一个还让你下载」的困惑
+        for (Pkg p : pkgs)
+            if (isZig(p) && ProotRunner.isZigIdForThisDevice(this, p.id)) out.add(p);
         out.sort((a, b) -> cmpVersion(b.version, a.version));
         return out;
     }
@@ -845,8 +884,13 @@ public class PackagesActivity extends ThemedActivity {
                 if (isZig(p) && !ProotRunner.zigCurrentId(this).equals(p.id))
                     items.add("设为当前版本");
                 items.add("卸载");
+                items.add("完全删除");
                 break;
-            case UPDATE: items.add("更新"); items.add("卸载"); break;
+            case UPDATE:
+                items.add("更新");
+                items.add("卸载");
+                items.add("完全删除");
+                break;
             case QUEUED: case DOWNLOADING:
                 items.add("暂停下载");
                 items.add("取消下载");
@@ -855,8 +899,17 @@ public class PackagesActivity extends ThemedActivity {
                 items.add("继续下载");
                 items.add("取消下载");
                 break;
+            case UNINSTALLED:
+                // 卸载后仍保留一行，直到「完全删除」；能从索引下载的还能重装
+                if (!PackageManager.sources(p, baseUrl, cfg).isEmpty()) items.add("安装");
+                items.add("完全删除");
+                break;
             case VERIFYING: case INSTALLING: break;
-            default: items.add("安装"); break;
+            default:
+                items.add("安装");
+                // 已卸载但安装包还留着时，允许单独删掉缓存
+                if (pm.hasCached(p)) items.add("删除安装包");
+                break;
         }
         items.add("详情");
         new AlertDialog.Builder(this)
@@ -868,6 +921,7 @@ public class PackagesActivity extends ThemedActivity {
                         case "安装": case "更新": startInstall(p); break;
                         case "重试": startRetry(p); break;
                         case "卸载": confirmUninstall(p); break;
+                        case "完全删除": case "删除安装包": confirmPurge(p); break;
                         case "暂停下载": jobs.pause(p.id); refresh(); break;
                         case "设为当前版本": setZigCurrent(p); break;
                         case "继续下载": jobs.resume(chainFor(p), baseUrl, cfg); refresh(); break;
@@ -1011,9 +1065,94 @@ public class PackagesActivity extends ThemedActivity {
             if (other.depends.contains(p.id) && pm.isInstalled(other.id, null)) dependents.add(other.id);
         String msg = "卸载 " + p.id + "？";
         if (!dependents.isEmpty()) msg += "\n\n注意：" + dependents + " 依赖它，卸载后将变为「需先安装」状态。";
+        msg += "\n\n已下载的安装包会保留，重装时无需联网；要连安装包一起删除请用「完全删除」。";
         new AlertDialog.Builder(this).setTitle("卸载").setMessage(msg)
                 .setPositiveButton("卸载", (d, w) -> jobs.uninstall(p.id))
                 .setNegativeButton("取消", null).show();
+    }
+
+    /** 完全删除：卸载已安装文件，并删除已下载的安装包缓存。 */
+    private void confirmPurge(final Pkg p) {
+        boolean installed = pm.installedVersion(p.id) != null;
+        boolean cached = pm.hasCached(p);
+        StringBuilder msg = new StringBuilder("将删除：");
+        if (installed) msg.append("\n· 已安装的文件与安装记录");
+        if (cached) msg.append("\n· 已下载的安装包 ").append(p.id).append('-').append(p.version)
+                .append('.').append(p.format);
+        if (!installed && !cached) msg.append("\n· 已卸载的包记录");
+        msg.append("\n\n下次安装需要重新下载或重新导入，确定吗？");
+        new AlertDialog.Builder(this)
+                .setTitle(installed || stateOf(p) == UiState.UNINSTALLED ? "完全删除" : "删除安装包")
+                .setMessage(msg.toString())
+                .setPositiveButton("删除", (d, w) -> {
+                    Toast.makeText(this, "正在删除…", Toast.LENGTH_SHORT).show();
+                    jobs.purge(p);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 自定义包导入入口：先说明格式要求，再选文件。 */
+    private void showCustomImport() {
+        new AlertDialog.Builder(this)
+                .setTitle("导入自定义包")
+                .setMessage("支持 .tar.gz / .tar.xz / .zip。\n\n"
+                        + "包根目录需有 pkg.json（至少 id、version），可执行文件放在 bin/ 下。"
+                        + "安装后自动挂到 /pkgs/<id> 并加入 PATH，终端里直接敲命令即可。")
+                .setPositiveButton("选择文件", (d, w) -> doPickArchive())
+                .setNeutralButton("制作说明", (d, w) -> showCustomPkgHelp())
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 自定义包格式与用法说明（含 pkg.json 模板，可一键复制）。 */
+    private void showCustomPkgHelp() {
+        String json = "{\n"
+                + "  \"id\": \"my-tool\",\n"
+                + "  \"name\": \"我的工具\",\n"
+                + "  \"version\": \"1.0.0\",\n"
+                + "  \"install\": \"unpack\",\n"
+                + "  \"format\": \"tar.gz\"\n"
+                + "}";
+        String help = "目录结构（压缩包根目录）：\n"
+                + "my-tool/\n"
+                + "├─ pkg.json\n"
+                + "├─ bin/\n"
+                + "│  └─ mytool        ← 可执行文件\n"
+                + "└─ share/           ← 可选，程序按 /pkgs/my-tool/share 读取\n\n"
+                + "pkg.json（最小内容）：\n" + json + "\n\n"
+                + "打包（tar 会保留可执行权限）：\n"
+                + "tar czf my-tool-1.0.0.tar.gz -C my-tool .\n\n"
+                + "安装后：\n"
+                + "· 解压到 pkgs/my-tool，容器内路径 /pkgs/my-tool\n"
+                + "· bin/ 自动加入 PATH，终端直接敲 mytool\n"
+                + "· 编译命令里也能直接调用 mytool\n\n"
+                + "注意：\n"
+                + "· id 不能以 zig- 开头，也不能是 ubuntu-runtime\n"
+                + "· zip 也支持，安装时会自动补可执行权限\n"
+                + "· 程序依赖的 .so 要自带，建议静态链接（musl）";
+
+        TextView tv = new TextView(this);
+        tv.setText(help);
+        tv.setTextSize(12);
+        tv.setTextIsSelectable(true);
+        tv.setTypeface(Typeface.MONOSPACE);
+        int pad = (int) (16 * getResources().getDisplayMetrics().density);
+        tv.setPadding(pad, pad, pad, pad);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(tv);
+
+        new AlertDialog.Builder(this)
+                .setTitle("自定义包说明")
+                .setView(sv)
+                .setPositiveButton("复制 pkg.json", (d, w) -> {
+                    android.content.ClipboardManager cm =
+                            (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("pkg.json", json));
+                    Toast.makeText(this, "已复制 pkg.json 模板", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("知道了", null)
+                .show();
     }
 
     private void pickArchive() {
@@ -1041,33 +1180,133 @@ public class PackagesActivity extends ThemedActivity {
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
         if (req != REQ_IMPORT || res != RESULT_OK || data == null || data.getData() == null) return;
-        Uri uri = data.getData();
+        startImport(data.getData(), false);
+    }
+
+    /** 从选中的文件开始导入；overwrite=true 表示同版本已存在、用户确认覆盖。 */
+    private void startImport(final Uri uri, final boolean overwrite) {
         busy(true, "导入 " + uri.getLastPathSegment());
+        importing = true;
+        importMsg = "准备导入…";
+        importDone = 0;
+        importTotal = -1;
+        updateImportStatus();
         new Thread(() -> {
             try {
                 String name = uri.getLastPathSegment();
                 if (name == null) name = "import.bin";
                 name = name.substring(name.lastIndexOf('/') + 1);
                 File dst = new File(pm.cache(), "import-" + System.currentTimeMillis() + "-" + name);
+
+                long total = -1;
+                try (android.content.res.AssetFileDescriptor afd =
+                             getContentResolver().openAssetFileDescriptor(uri, "r")) {
+                    if (afd != null) total = afd.getLength();
+                } catch (Exception ignored) { }
+
+                importStep("读取文件…", 0, total);
+                long copied = 0;
                 try (InputStream in = getContentResolver().openInputStream(uri);
                      FileOutputStream out = new FileOutputStream(dst)) {
                     byte[] buf = new byte[65536];
                     int n;
-                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                        copied += n;
+                        importStep("读取文件 " + PackageManager.fmtBytes(copied)
+                                + (total > 0 ? " / " + PackageManager.fmtBytes(total) : ""), copied, total);
+                    }
                 }
-                Pkg p = pm.importLocal(dst, null);
-                String digest = p.sha256.isEmpty() ? "" : p.sha256.substring(0, 16) + "…";
+
+                importStep("校验并解包（包较大时需要一会儿）…", 0, -1);
+                Pkg p;
+                try {
+                    p = pm.importLocal(dst, (pkg, done, tot) -> { },
+                            (entry, done, tot) -> importStep("解包 " + entry, done, tot), overwrite);
+                } finally {
+                    // 导入用的临时副本不再需要，避免在缓存里留一份大包
+                    dst.delete();
+                }
+                // Zig 包导入后直接切换为当前版本，不再多弹一次「是否切换」
+                boolean isZigPkg = ProotRunner.isZigPackageId(p.id)
+                        && ProotRunner.isZigIdForThisDevice(this, p.id);
+                boolean switched = isZigPkg && ProotRunner.useZigVersion(this, p.version);
+                String msg = "已导入 " + p.id + " " + p.version + (switched ? "，已设为当前版本" : "");
+                if (!isZigPkg) {
+                    JSONObject st = pm.readState(p.id);
+                    File target = st == null ? null : new File(st.optString("target", ""));
+                    if (target != null && new File(target, "bin").isDirectory())
+                        msg += "，可在终端直接运行 /pkgs/" + p.id + "/bin 里的命令";
+                }
+                final String done = msg;
                 runOnUiThread(() -> {
-                    busy(false, "已导入 " + p.id + " " + p.version + "（sha256 已预校验 " + digest + "）");
+                    importing = false;
+                    Toast.makeText(this, done, Toast.LENGTH_LONG).show();
+                    busy(false, done);
                     loadIndex();
                 });
+            } catch (PackageManager.AlreadyInstalledException e) {
+                runOnUiThread(() -> askOverwriteImport(uri, e));
             } catch (Exception e) {
                 String msg = e instanceof PkgException ? ((PkgException) e).detail()
                         : (e.getMessage() == null ? e.toString() : e.getMessage());
                 pm.log("本地导入失败: " + msg);
-                runOnUiThread(() -> busy(false, "导入失败：" + msg));
+                runOnUiThread(() -> {
+                    importing = false;
+                    Toast.makeText(this, "导入失败：" + msg, Toast.LENGTH_LONG).show();
+                    busy(false, "导入失败：" + msg);
+                });
             }
         }, "import").start();
+    }
+
+    /** 同版本已安装：内容一致就提示无需导入，不一致则询问是否覆盖重装。 */
+    private void askOverwriteImport(final Uri uri, final PackageManager.AlreadyInstalledException e) {
+        importing = false;
+        refresh();
+        String msg = e.identical
+                ? e.id + " " + e.version + " 已安装，且包内容完全一致，不需要重复导入。"
+                : e.id + " " + e.version + " 已安装。\n\n重新导入会用这个包覆盖现有文件（相当于重装），确定吗？";
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("已安装相同版本")
+                .setMessage(msg)
+                .setNegativeButton(e.identical ? "知道了" : "取消", null);
+        if (!e.identical) b.setPositiveButton("覆盖重装", (d, w) -> startImport(uri, true));
+        b.show();
+    }
+
+    // ---------------------------------------------------------------- 导入进度
+
+    private long importLastUi;
+    /** 是否正在本地导入；为 true 时顶部状态行常驻显示进度。 */
+    private volatile boolean importing;
+    private volatile String importMsg = "";
+    private volatile long importDone, importTotal;
+
+    /** 顶部状态行常驻显示导入进度（替代原来的进度弹窗）。 */
+    private void updateImportStatus() {
+        if (!importing) return;
+        status.setText("正在导入 · " + importMsg);
+        status.setVisibility(View.VISIBLE);
+        bar.setVisibility(ProgressBar.VISIBLE);
+        if (importTotal > 0) {
+            bar.setIndeterminate(false);
+            bar.setMax(1000);
+            bar.setProgress((int) Math.min(1000L, 1000L * importDone / importTotal));
+        } else {
+            bar.setIndeterminate(true);
+        }
+    }
+
+    /** 后台线程调用：节流后更新顶部进度（total <= 0 表示进度未知）。 */
+    private void importStep(String msg, long done, long total) {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - importLastUi < 120) return;
+        importLastUi = now;
+        importMsg = msg;
+        importDone = done;
+        importTotal = total;
+        runOnUiThread(this::updateImportStatus);
     }
 
     // ---------------------------------------------------------------- UI 工具

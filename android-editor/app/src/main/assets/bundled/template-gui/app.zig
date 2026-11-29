@@ -1,73 +1,58 @@
-//! ★ 你的应用从本文件写起（这是业务层唯一需要改的文件）。
+//! 你的第一个界面：改这个文件就能改应用。
 //!
-//! - onFrame(app, ctx, screen)：每帧画界面，begin/end 已由框架包好。
-//! - applyTheme(ctx)：可选，改颜色 / 控件尺寸。
-//!
-//! 框架代码分两层，一般不用动：
-//!   core/  运行必需件（入口、App 循环、SDL 渲染后端、字体）
-//!   ui/    可选 UI 库（microui：布局/命中/控件）
-//! 下面是一个最小示例：占满屏幕的窗口 + 一行问候语 + 一个按钮 + 点击计数。
+//! 一个界面 = 一个窗口 + 几行文字 + 一个按钮。
+//! 坐标单位是 dp（20 就是 20dp），屏幕左上角是 (0, 0)。
 
 const std = @import("std");
 const microui = @import("microui");
 const appfw = @import("microui_app");
 
-var clicks: usize = 0;
+var clicks: usize = 0; // 点了几次按钮
 
-fn mainWindow(ctx: *microui.Context, screen: [2]i32) void {
-    if (ctx.beginWindowEx("microui Hello", microui.Rect.init(0, 0, screen[0], screen[1]),
-            microui.opt_no_resize | microui.opt_no_close) != 0) {
-        const win = ctx.getCurrentContainer();
-        // 强制占满：抵消标题栏拖动 / 尺寸手柄对 rect 的修改
-        win.rect.x = 0;
-        win.rect.y = 0;
-        win.rect.w = screen[0];
-        win.rect.h = screen[1];
-
-        ctx.layoutRow(1, &.{-1}, 0);
-        ctx.label("Hello, World!");
-
-        ctx.layoutRow(1, &.{-1}, 0);
-        if (ctx.button("点我一下") != 0) clicks += 1;
-
-        var buf: [64]u8 = undefined;
-        const text = std.fmt.bufPrint(&buf, "点击次数: {d}", .{clicks}) catch unreachable;
-        ctx.layoutRow(1, &.{-1}, 0);
-        ctx.label(text);
-
-        ctx.endWindow();
-    }
+/// 占一行、画一段居中的文字；h 是这一行的高度。
+fn text(ctx: *microui.Context, s: []const u8, h: i32) void {
+    ctx.layoutRow(1, &.{-1}, h); // -1 = 占满一行
+    ctx.drawControlText(s, ctx.layoutNext(), .text, microui.opt_align_center);
 }
 
-/// 每帧 UI 回调：ctx 的 begin/end 由框架包好，screen 为逻辑分辨率。
 pub fn onFrame(app: *appfw.App, ctx: *microui.Context, screen: [2]i32) void {
-    _ = app;
-    mainWindow(ctx, screen);
+    app.bg = microui.Color.init(243, 237, 247, 255); // 页面底色
+
+    // 屏幕中间一张卡片：手机留边距，宽屏最宽 420
+    const w: i32 = @min(screen[0] - 48, 420);
+    const h: i32 = 252;
+    const x: i32 = @divTrunc(screen[0] - w, 2);
+    const y: i32 = @divTrunc(screen[1] - h, 2);
+    if (ctx.beginWindowEx("", microui.Rect.init(x, y, w, h),
+            microui.opt_no_title | microui.opt_no_close
+                | microui.opt_no_resize | microui.opt_no_scroll) == 0) return;
+
+    // 从上到下一行一行往下放
+    text(ctx, "Hello, World!", 34);
+    text(ctx, "这是你的第一个界面。", 30);
+    text(ctx, "打开 app.zig，把它改成你的。", 30);
+    ctx.layoutRow(1, &.{-1}, 44);
+    if (ctx.button("写一行代码") != 0) clicks += 1;
+
+    var buf: [64]u8 = undefined;
+    const tip: []const u8 = if (clicks == 0)
+        "点一下，给自己一个开始。"
+    else
+        std.fmt.bufPrint(&buf, "已经写了 {d} 行，继续。", .{clicks}) catch "";
+    text(ctx, tip, 30);
+
+    ctx.endWindow();
 }
 
-/// 现代暗色主题：纯样式数据覆盖，核心库零改动。
+/// 浅色主题：只改颜色和间距，onFrame 不用动。
 pub fn applyTheme(ctx: *microui.Context) void {
-    const s = ctx.style;
-    s.size.y = 12;
-    s.padding = 7;
-    s.spacing = 6;
-    s.indent = 16;
-    s.title_height = 28;
-    s.thumb_size = 10;
-
-    const c = &s.colors;
-    c[@intFromEnum(microui.ColorId.text)] = microui.Color.init(232, 235, 242, 255);
-    c[@intFromEnum(microui.ColorId.border)] = microui.Color.init(52, 56, 66, 255);
-    c[@intFromEnum(microui.ColorId.window_bg)] = microui.Color.init(28, 31, 38, 235);
-    c[@intFromEnum(microui.ColorId.title_bg)] = microui.Color.init(20, 22, 28, 245);
-    c[@intFromEnum(microui.ColorId.title_text)] = microui.Color.init(210, 216, 228, 255);
-    c[@intFromEnum(microui.ColorId.panel_bg)] = microui.Color.init(33, 37, 45, 245);
-    c[@intFromEnum(microui.ColorId.button)] = microui.Color.init(52, 58, 70, 255);
-    c[@intFromEnum(microui.ColorId.button_hover)] = microui.Color.init(74, 84, 102, 255);
-    c[@intFromEnum(microui.ColorId.button_focus)] = microui.Color.init(60, 68, 84, 255);
-    c[@intFromEnum(microui.ColorId.base)] = microui.Color.init(20, 23, 29, 255);
-    c[@intFromEnum(microui.ColorId.base_hover)] = microui.Color.init(25, 28, 35, 255);
-    c[@intFromEnum(microui.ColorId.base_focus)] = microui.Color.init(30, 34, 42, 255);
-    c[@intFromEnum(microui.ColorId.scroll_base)] = microui.Color.init(24, 27, 33, 255);
-    c[@intFromEnum(microui.ColorId.scroll_thumb)] = microui.Color.init(96, 104, 120, 255);
+    const c = &ctx.style.colors;
+    c[@intFromEnum(microui.ColorId.window_bg)] = microui.Color.init(255, 251, 254, 255);
+    c[@intFromEnum(microui.ColorId.text)] = microui.Color.init(29, 27, 32, 255);
+    c[@intFromEnum(microui.ColorId.button)] = microui.Color.init(232, 222, 248, 255);
+    c[@intFromEnum(microui.ColorId.button_hover)] = microui.Color.init(216, 203, 240, 255);
+    c[@intFromEnum(microui.ColorId.button_focus)] = microui.Color.init(216, 203, 240, 255);
+    c[@intFromEnum(microui.ColorId.border)] = microui.Color.init(0, 0, 0, 0);
+    ctx.style.padding = 22;
+    ctx.style.spacing = 10;
 }

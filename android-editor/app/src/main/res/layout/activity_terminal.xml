@@ -51,7 +51,7 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:text="Ubuntu … · Zig …"
-            android:textColor="#FFFFFF"
+            android:textColor="#9AA0A6"
             android:textSize="12sp" />
     </LinearLayout>
 
