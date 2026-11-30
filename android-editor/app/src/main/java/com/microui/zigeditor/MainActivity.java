@@ -370,7 +370,7 @@ public class MainActivity extends ThemedActivity {
             String kind = kindLabels.get(dir.getName());
             Long bytes = sizes.get(dir.getName());
             Long opAt = lastOpens.get(dir.getName());
-            h.size.setText((kind == null ? "图形界面" : kind) + " · "
+            h.size.setText((kind == null ? "游戏" : kind) + " · "
                     + fmtSize(bytes == null ? 0 : bytes)
                     + (opAt == null ? "" : " · " + fmtLastOpened(opAt)));
             Bitmap bmp = iconFor(dir);
@@ -517,7 +517,7 @@ public class MainActivity extends ThemedActivity {
         EditText pkg = addField(box, "包名（如 com.example.app）", "com.zigeditor.demo" + rnd);
         EditText version = addField(box, "应用版本号（如 1.0.0）", "1.0");
 
-        // 项目类型：决定是否带内置 UI 框架（图形界面 = microui + SDL；纯终端 = 只有 std）
+        // 项目类型：应用 = 原生 View；游戏 = SDL 游戏框架；纯终端 = 只有 std
         TextView kindCaption = new TextView(this);
         kindCaption.setText("项目类型");
         kindCaption.setTextSize(12);
@@ -525,17 +525,22 @@ public class MainActivity extends ThemedActivity {
         box.addView(kindCaption);
 
         RadioGroup kindGroup = new RadioGroup(this);
-        kindGroup.setOrientation(RadioGroup.HORIZONTAL);
+        // 四个选项竖排：应用 / 游戏 / 纯终端 / 原生zig，窄屏也不挤
+        kindGroup.setOrientation(RadioGroup.VERTICAL);
+        RadioButton viewRadio = new RadioButton(this);
+        viewRadio.setId(View.generateViewId());
+        viewRadio.setText("应用");
+        viewRadio.setChecked(true);
         RadioButton guiRadio = new RadioButton(this);
         guiRadio.setId(View.generateViewId());
-        guiRadio.setText("图形界面");
-        guiRadio.setChecked(true);
+        guiRadio.setText("游戏");
         RadioButton consoleRadio = new RadioButton(this);
         consoleRadio.setId(View.generateViewId());
         consoleRadio.setText("纯终端");
         RadioButton nativeRadio = new RadioButton(this);
         nativeRadio.setId(View.generateViewId());
         nativeRadio.setText("原生zig");
+        kindGroup.addView(viewRadio);
         kindGroup.addView(guiRadio);
         kindGroup.addView(consoleRadio);
         kindGroup.addView(nativeRadio);
@@ -563,7 +568,7 @@ public class MainActivity extends ThemedActivity {
         zigGroup.setOrientation(RadioGroup.HORIZONTAL);
         java.util.Map<Integer, String> zigIdToVersion = new java.util.HashMap<>();
         String curZig = com.microui.toolchain.ProotRunner.zigCurrentVersion(this);
-        // 图形界面/纯终端默认使用已下载的最新版（installedZigVersions 已按版本从新到旧排序）
+        // 应用/游戏/纯终端默认使用已下载的最新版（installedZigVersions 已按版本从新到旧排序）
         final String latestInstalled = zigInstalled.isEmpty() ? "" : zigInstalled.get(0);
         final int[] lastInstalledId = {-1};
         for (String v : zigOptions) {
@@ -598,7 +603,7 @@ public class MainActivity extends ThemedActivity {
             }
         });
         // 原生 zig 的 zig init 在 0.17.x 会崩溃，选原生类型时自动挑已安装的 0.16；
-        // 切回图形界面/纯终端时恢复默认的已下载最新版
+        // 切回应用/游戏/纯终端时恢复默认的已下载最新版
         kindGroup.setOnCheckedChangeListener((g, checkedId) -> {
             if (checkedId == nativeRadio.getId()) {
                 for (java.util.Map.Entry<Integer, String> e : zigIdToVersion.entrySet()) {
@@ -618,7 +623,8 @@ public class MainActivity extends ThemedActivity {
         });
 
         TextView kindHint = new TextView(this);
-        kindHint.setText("图形界面：内置 microui + SDL，适合做应用/游戏\n"
+        kindHint.setText("应用：原生 View 绘制，适合作品类 App\n"
+                + "游戏：SDL3 + 轻量游戏框架（绘制、触摸、每帧回调）\n"
                 + "纯终端：只用 Zig 标准库，输出显示在 APK 的终端窗口里\n"
                 + "原生zig：空目录，创建后进终端 zig init 生成结构，可编译 .so 到 Download\n"
                 + "提示：原生zig 建议用 Zig 0.16 创建，0.17.x 在部分 ARM 手机执行 zig init 会崩溃");
@@ -683,8 +689,9 @@ public class MainActivity extends ThemedActivity {
                         return;
                     }
                     // 原生项目仅支持 Zig 0.16：先校验再建目录，避免留下空项目
-                    String kind = guiRadio.isChecked() ? "gui"
-                            : (consoleRadio.isChecked() ? "console" : "native");
+                    String kind = viewRadio.isChecked() ? "view"
+                            : (guiRadio.isChecked() ? "game"
+                            : (consoleRadio.isChecked() ? "console" : "native"));
                     boolean isNative = "native".equals(kind);
                     String zigVer = zigIdToVersion.get(zigGroup.getCheckedRadioButtonId());
                     if (zigVer == null) zigVer = "";
@@ -746,7 +753,7 @@ public class MainActivity extends ThemedActivity {
         if (isNative) {
             openTerminalForInit(dir);
         } else {
-            // 图形界面 / 纯终端：创建后直接进入编辑页
+            // 应用 / 游戏 / 纯终端：创建后直接进入编辑页
             openProject(dir);
         }
     }
@@ -1849,11 +1856,14 @@ public class MainActivity extends ThemedActivity {
     }
 
     /** 复制 APK 内置模板到新项目：
-     *  图形界面 → bundled/template-gui（含 core/、ui/ 全部框架源码，字体在 core/font.ttf）；
-     *  纯终端   → bundled/template-console（只有 core/entry.zig 入口）。 */
+     *  应用   → bundled/template-view（入口 + ui 绘制层 + app 示例）；
+     *  游戏   → bundled/template-game（入口 + game 框架 + app 示例）；
+     *  纯终端 → bundled/template-console。 */
     private boolean copyTemplate(File dir, String title, String kind) {
-        String asset = "console".equals(kind) ? "bundled/template-console"
-                : "bundled/template-gui";
+        String asset;
+        if ("console".equals(kind)) asset = "bundled/template-console";
+        else if ("view".equals(kind)) asset = "bundled/template-view";
+        else asset = "bundled/template-game";
         try {
             copyAssetDir(asset, dir, title);
             return true;
@@ -1875,11 +1885,13 @@ public class MainActivity extends ThemedActivity {
         startActivity(i);
     }
 
-    /** 项目类型显示名；未知/旧项目按图形界面。 */
+    /** 项目类型显示名；未知/旧项目按游戏。 */
     static String kindLabel(String kind) {
         if ("console".equals(kind)) return "纯终端";
         if ("native".equals(kind)) return "原生zig";
-        return "图形界面";
+        if ("view".equals(kind)) return "应用";
+        if ("game".equals(kind)) return "游戏";
+        return "游戏";
     }
 
     /** 递归复制 assets 目录；app.zig 替换标题后写入。 */

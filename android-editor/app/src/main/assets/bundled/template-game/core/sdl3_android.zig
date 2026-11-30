@@ -245,8 +245,18 @@ extern fn SDL_RenderTexture(
 ) bool;
 pub const renderTexture = SDL_RenderTexture;
 
+extern fn SDL_CreateTextureFromSurface(renderer: *SDL_Renderer, surface: *SDL_Surface) ?*SDL_Texture;
+pub const createTextureFromSurface = SDL_CreateTextureFromSurface;
+
 extern fn SDL_DestroyTexture(texture: *SDL_Texture) void;
 pub const destroyTexture = SDL_DestroyTexture;
+
+/// 毫秒计时（从 SDL 初始化开始）与帧率控制
+extern fn SDL_GetTicks() u64;
+pub const getTicks = SDL_GetTicks;
+
+extern fn SDL_Delay(ms: u32) void;
+pub const delay = SDL_Delay;
 
 extern fn SDL_DestroyRenderer(renderer: *SDL_Renderer) void;
 pub const destroyRenderer = SDL_DestroyRenderer;
@@ -293,6 +303,15 @@ pub const ttf_get_glyph_metrics = TTF_GetGlyphMetrics;
 
 extern fn TTF_RenderGlyph_Blended(font: *TTF_Font, ch: u32, fg: SDL_Color) ?*SDL_Surface;
 pub const ttf_render_glyph_blended = TTF_RenderGlyph_Blended;
+
+/// 整段 UTF-8 文本一次性栅格化（游戏里画分数、说明等短文本用）
+extern fn TTF_RenderText_Blended(
+    font: *TTF_Font,
+    text: [*]const u8,
+    length: usize,
+    fg: SDL_Color,
+) ?*SDL_Surface;
+pub const ttf_render_text_blended = TTF_RenderText_Blended;
 
 /// 字体基线到行顶的距离（像素）：SDLK3_ttf 直接返回数值（注意不是出参）
 extern fn TTF_GetFontAscent(font: *TTF_Font) c_int;

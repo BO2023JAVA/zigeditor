@@ -3,4 +3,6 @@
     <color name="colorPrimary">#3F51B5</color>
     <color name="colorPrimaryDark">#303F9F</color>
     <color name="colorAccent">#FF4081</color>
+    <!-- 启动遮罩 / 窗口背景：与模板页面底色一致，避免 SDL 首帧前的黑屏 -->
+    <color name="splash_background">#FEF7FF</color>
 </resources>

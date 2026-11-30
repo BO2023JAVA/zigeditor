@@ -1,14 +1,14 @@
 <!-- tab: 配置 -->
 # 项目配置 config.json
 
-项目根目录的 `config.json` 决定编译与打包行为。旧项目里叫 `microui.json`，两个名字都认。
+项目根目录的 `config.json` 决定编译与打包行为。
 
 ## 字段
 
 - `package`：安卓包名，如 `com.zigeditor.demo`
 - `appName`：安装后显示的应用名
 - `versionName`：应用版本号，如 `1.0`
-- `kind`：项目类型，`gui` / `console` / `native`
+- `kind`：项目类型，`view`（应用）/ `game`（游戏）/ `console`（纯终端）/ `native`（原生 zig）
 - `zigVersion`：编译用的 Zig 包 id，如 `zig-0.17.1-x64`
 - `icon`：图标文件名，默认 `icon.png`
 - `modules`：自定义 Zig 模块，可选
@@ -20,7 +20,7 @@
 ```json
 {
   "modules": [
-    { "name": "mylib", "path": "lib/mylib.zig", "deps": ["microui"] }
+    { "name": "mylib", "path": "lib/mylib.zig" }
   ]
 }
 ```
@@ -31,5 +31,5 @@
 
 ## 缺省行为
 
-- 没有 `kind` 的老项目按图形界面处理
+- 没有 `kind` 的老项目按游戏处理
 - 修改 `package` 会变成另一个应用，旧版本不会被覆盖安装

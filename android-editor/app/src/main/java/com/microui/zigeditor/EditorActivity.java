@@ -289,6 +289,13 @@ public class EditorActivity extends ThemedActivity implements DrawerRootLayout.L
             try (FileOutputStream out = new FileOutputStream(tmp)) {
                 ContentIO.writeTo(content, out, StandardCharsets.UTF_8, true);
             }
+            // 内容没变就不覆盖：保存是「点运行 / 切后台」都会走的路径，
+            // 每次都 rename 会刷新源文件的 mtime 和 inode，zig 构建缓存会因此失效、反复重编。
+            if (sameContent(tmp, file)) {
+                if (tmp.exists() && !tmp.delete()) tmp.deleteOnExit();
+                if (notify) Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show();
+                return true;
+            }
             if (!tmp.renameTo(file)) {
                 // 极少数情况下 rename 失败，退化为直接覆写
                 try (FileOutputStream out = new FileOutputStream(file)) {
@@ -304,6 +311,24 @@ public class EditorActivity extends ThemedActivity implements DrawerRootLayout.L
             return true;
         } catch (IOException e) {
             Toast.makeText(this, "保存失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+            return false;
+        }
+    }
+
+    /** 逐字节比较两个文件，内容一致时返回 true（长度不同直接判否）。 */
+    private static boolean sameContent(File a, File b) {
+        if (!b.isFile() || a.length() != b.length()) return false;
+        try (FileInputStream in1 = new FileInputStream(a);
+             FileInputStream in2 = new FileInputStream(b)) {
+            byte[] x = new byte[8192], y = new byte[8192];
+            while (true) {
+                int n = in1.read(x);
+                int m = in2.read(y);
+                if (n != m) return false;
+                if (n <= 0) return true;
+                for (int i = 0; i < n; i++) if (x[i] != y[i]) return false;
+            }
+        } catch (IOException e) {
             return false;
         }
     }
@@ -722,13 +747,15 @@ public class EditorActivity extends ThemedActivity implements DrawerRootLayout.L
     }
 
     /**
-     * 侧滑栏「文档」：图形界面项目看内置 microui API；
+     * 侧滑栏「文档」：应用 / 游戏 / 旧图形界面项目看内置 API 文档；
      * 纯终端 / 原生 zig 项目打开对应 Zig 版本的官方文档（0.17.0 没有文档，用 0.17.1）。
      */
     private void openDocs() {
         String kind = projectKind();
-        if (kind.isEmpty() || "gui".equals(kind)) {
-            startActivity(new android.content.Intent(this, DocsActivity.class));
+        if (kind.isEmpty() || "gui".equals(kind) || "view".equals(kind) || "game".equals(kind)) {
+            android.content.Intent i = new android.content.Intent(this, DocsActivity.class);
+            i.putExtra(DocsActivity.EXTRA_KIND, kind);
+            startActivity(i);
             return;
         }
         String ver = readProjectConfig().optString("zigVersion", "").trim();
@@ -876,7 +903,7 @@ public class EditorActivity extends ThemedActivity implements DrawerRootLayout.L
         return new org.json.JSONObject();
     }
 
-    /** 读项目 config.json 的 kind（gui/console/native）；读不到按空串（视为旧图形界面项目）。 */
+    /** 读项目 config.json 的 kind（view/game/gui/console/native）；读不到按空串（视为旧游戏项目）。 */
     private String projectKind() {
         return readProjectConfig().optString("kind", "");
     }

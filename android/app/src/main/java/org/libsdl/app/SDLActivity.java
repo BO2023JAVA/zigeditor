@@ -214,6 +214,8 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     // Main components
     protected static SDLActivity mSingleton;
     protected static SDLSurface mSurface;
+    /** 首帧呈现前的浅色遮罩：SurfaceView 空白时是黑的，先盖一层页面底色 */
+    protected static View mStartupCover;
     protected static SDLDummyEdit mTextEdit;
     protected static ViewGroup mLayout;
     protected static SDLClipboardHandler mClipboardHandler;
@@ -457,6 +459,13 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         mLayout = new RelativeLayout(this);
         mLayout.addView(mSurface);
 
+        // 启动遮罩：SDL 原生初始化（约几百毫秒）期间 SurfaceView 还没有内容，
+        // 屏幕上会露出黑色。先盖一层与页面底色一致的 View，首帧呈现后再淡出。
+        mStartupCover = new View(this);
+        mStartupCover.setBackgroundColor(getColor(R.color.splash_background));
+        mLayout.addView(mStartupCover, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
         // Get our current screen orientation and pass it down.
         SDLActivity.nativeSetNaturalOrientation(SDLActivity.getNaturalOrientation());
         mCurrentRotation = SDLActivity.getCurrentRotation();
@@ -495,7 +504,34 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
                 SDLActivity.onNativeDropFile(filename);
             }
         }
+
+        waitFirstFrame();
     }
+
+    /** 轮询原生帧计数，第一帧呈现后淡出启动遮罩，避免空白 SurfaceView 露出黑底。 */
+    private void waitFirstFrame() {
+        final View cover = mStartupCover;
+        if (cover == null || SDLActivity.mBrokenLibraries) return;
+        cover.postOnAnimation(new Runnable() {
+            @Override
+            public void run() {
+                if (nativeFrameCount() > 0) {
+                    mStartupCover = null;
+                    cover.animate().alpha(0f).setDuration(120).withEndAction(new Runnable() {
+                        @Override
+                        public void run() {
+                            mLayout.removeView(cover);
+                        }
+                    }).start();
+                } else {
+                    cover.postOnAnimation(this);
+                }
+            }
+        });
+    }
+
+    /** 由 libmicrozig.so 导出：是否已渲染过至少一帧（0 = 还没，1 = 已有）。 */
+    public static native int nativeFrameCount();
 
     protected void pauseNativeThread() {
         mNextNativeState = NativeState.PAUSED;

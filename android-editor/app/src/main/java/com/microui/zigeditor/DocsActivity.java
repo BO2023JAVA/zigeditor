@@ -19,7 +19,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 
 /**
- * 内置 API 文档：按「常用 + 从易到难」排序，列出 microui 常用函数。
+ * 内置开发文档：按项目类型展示应用（ui.zig / JNI）或游戏（game.zig / SDL）接口。
  * 每张卡片给一句通俗说明、示例代码；点「详情」弹窗看完整参数与注意事项。
  * 入口在编辑页侧滑栏，不依赖网络和外部文件。
  */
@@ -54,368 +54,497 @@ public class DocsActivity extends ThemedActivity {
         }
     }
 
-    /**
-     * 顺序即难度：入门 → 常用控件 → 容器 → 窗口 → 布局进阶 → 自绘 → 底层。
-     */
-    private static final Doc[] DOCS = {
-        // ---------------------------------------------------------- 入门
-        new Doc("入门：先学会这 4 个",
-            "label",
-            "显示一行文字，最常用。",
-            "在当前位置画出一行文字。",
-            "label 只显示一行，不会自动换行；文字太长会超出布局宽度。\n\n"
-            + "参数：label(文字)\n返回：无\n\n"
-            + "用法要点：\n"
-            + "1. 一般先 layoutRow 规定这一行的列宽，label 才会画在正确的宽度里。\n"
-            + "2. 需要自动换行的长文本用 text，不要用 label。\n"
-            + "3. 文字颜色默认取样式表里的 text 色，可在 applyTheme 里统一修改。",
-            "ctx.layoutRow(1, &.{-1}, 0);\n"
-            + "ctx.label(\"Hello, World!\");"),
+    // ==================================================================== 应用项目
+    // 应用项目用 Zig 生成绘制指令，由 Java View 在 Canvas 上执行；文档只讲 ui.zig 的公开接口。
 
-        new Doc("入门：先学会这 4 个",
-            "text",
-            "多行文字，自动折行。",
-            "长文本按宽度自动换行，\\n 强制换行。",
-            "文字太长时按空格拆词自动折行，遇到 \\n 立即换行。\n\n"
-            + "参数：text(文字)\n返回：无\n\n"
+    private static final Doc[] APP_DOCS = {
+        new Doc("入门",
+            "onFrame",
+            "每次界面重绘调用一次。",
+            "在这里重建整页界面；点击、尺寸变化等会触发重绘。",
+            "参数：fn onFrame(u: *ui.Ui) void\n返回：无\n\n"
             + "用法要点：\n"
-            + "1. 调用前用 layoutRow 给出整体宽度和行高即可，内部会自己排布。\n"
-            + "2. 没有空格的长串会整段换到下一行。\n"
-            + "3. 和 label 的区别：text 会换行，label 只画一行。",
-            "ctx.layoutRow(1, &.{-1}, 0);\n"
-            + "ctx.text(\"第一行\\n第二行\\n第三行\");"),
+            + "1. 界面状态（计数、开关）存模块级变量，每帧读取后重新绘制。\n"
+            + "2. u.width / u.height 是当前可用区域，单位 dp。\n"
+            + "3. 不需要手动清屏，框架会先铺一层 ui.bg 背景。\n"
+            + "4. 入口和 JNI 在 core/entry.zig，一般不用改。",
+            "pub fn onFrame(u: *ui.Ui) void {\n"
+            + "    if (u.button(\"点我\")) taps += 1;\n"
+            + "}"),
 
-        new Doc("入门：先学会这 4 个",
+        new Doc("布局",
+            "flow / gap",
+            "流式布局的起点与空隙。",
+            "后续 title / caption / button 从 flow 指定的 y 自动往下排。",
+            "参数：flow(top: i32)、gap(dp: i32)\n返回：无\n\n"
+            + "用法要点：\n"
+            + "1. 标题、说明、按钮都会水平居中，宽度不用自己算。\n"
+            + "2. 想整块居中：flow(u.height / 2 - 62) 再往下排即可。\n"
+            + "3. gap 只是把光标下移，不绘制内容。",
+            "u.flow(@divTrunc(u.height, 2) - 62);\n"
+            + "u.title(\"Hello\");\n"
+            + "u.button(\"点我\");\n"
+            + "u.gap(12);"),
+
+        new Doc("布局",
+            "title / caption",
+            "居中标题与说明文字。",
+            "title 26dp，caption 14dp，自动水平居中。",
+            "参数：title(文字)、caption(文字)\n返回：无\n\n"
+            + "用法要点：\n"
+            + "1. 只能在流式布局里使用，会自动推进光标。\n"
+            + "2. 需要自定字号或位置时改用 text / centerText。",
+            "u.title(\"设置\");\n"
+            + "u.caption(\"修改后立即生效\");"),
+
+        new Doc("按钮",
             "button",
-            "普通按钮，点了返回非 0。",
-            "按下高亮，松手触发一次点击。",
-            "参数：button(按钮文字)\n"
-            + "返回：被点击时非 0（通常是 res_submit = 2），否则 0。\n\n"
+            "自动宽度的胶囊按钮。",
+            "按下这一帧返回 true；宽度按文字自动计算。",
+            "参数：button(文字) bool\n\n"
             + "用法要点：\n"
-            + "1. 判断 != 0 即可，不要写 == 1。\n"
-            + "2. 按钮文字同时用于生成控件 id，同一帧里两个同名按钮会冲突，可用 pushId 区分。\n"
-            + "3. 需要图标按钮或不居中文字时用 buttonEx。",
-            "if (ctx.button(\"确定\") != 0) {\n"
+            + "1. 放在流式布局里，水平居中、高 40dp。\n"
+            + "2. 返回值只在点击的那一帧为 true，适合直接写计数或切换状态。\n"
+            + "3. 按钮按出现顺序编号，onFrame 里不要按条件跳过按钮，否则点击会错位。",
+            "if (u.button(\"保存\")) {\n"
             + "    // 点击处理\n"
             + "}"),
 
-        new Doc("入门：先学会这 4 个",
-            "layoutRow",
-            "规划一行：几列、每列多宽、行高。",
-            "后续控件按列宽横向排列，排满自动换行。",
-            "参数：layoutRow(列数, 列宽数组, 行高)\n\n"
-            + "- 列数：这一行放几个控件。\n"
-            + "- 列宽：i32 数组，-1 表示占满剩余宽度，0 表示按内容自适应。\n"
-            + "- 行高：0 表示自动，负值表示占满剩余高度。\n\n"
+        new Doc("按钮",
+            "buttonAt / buttonColor",
+            "指定位置、尺寸或颜色的按钮。",
+            "buttonAt 用强调色；buttonColor 可换底色和文字色。",
+            "参数：buttonAt(文字, x, y, 宽, 高)\n"
+            + "      buttonColor(文字, x, y, 宽, 高, 底色, 文字色)\n"
+            + "返回：bool，点击这一帧为 true\n\n"
             + "用法要点：\n"
-            + "1. 几乎每个控件前都要先调用它，否则会沿用上一行的布局。\n"
-            + "2. 数组长度必须和列数一致。\n"
-            + "3. 多列并排时配合 layoutBeginColumn / layoutEndColumn。",
-            "ctx.layoutRow(2, &.{ 100, -1 }, 0);\n"
-            + "ctx.label(\"名称:\");\n"
-            + "ctx.label(\"值\");"),
-
-        // ---------------------------------------------------------- 常用控件
-        new Doc("常用控件",
-            "checkbox",
-            "复选框，结果存进一个 bool。",
-            "方框点击切换勾选，状态自己保存。",
-            "参数：checkbox(文字, &变量)\n"
-            + "返回：状态变化时含 res_change，否则 0。\n\n"
-            + "用法要点：\n"
-            + "1. 变量要放在 onFrame 外面的持久存储里（App 字段或全局），否则每帧会被重置。\n"
-            + "2. 控件只负责改这个变量，勾选状态由变量自己跨帧保存。",
-            "var enabled = true;\n"
-            + "_ = ctx.checkbox(\"启用\", &enabled);"),
-
-        new Doc("常用控件",
-            "sliderEx / slider",
-            "滑块，左右拖动改数值。",
-            "拖动调整数值，滑块上实时显示。",
-            "参数：sliderEx(&值, 最小值, 最大值, 步长, 格式串, 对齐)\n"
-            + "返回：数值变化时含 res_change。\n\n"
-            + "- 步长为 0 表示连续；设为 1 表示只能取整数。\n"
-            + "- 格式串用 Zig 格式化，如 \"{d:.0}\" 显示整数、\"{d:.2}\" 保留两位小数。\n"
-            + "- 对齐常用 opt_align_center / opt_align_right。\n\n"
-            + "小技巧：Shift + 点击可以切换成键盘直接输入数值。\n"
-            + "简单版：slider(&值, 最小, 最大) 使用默认格式。",
-            "var volume: f32 = 50;\n"
-            + "ctx.sliderEx(&volume, 0, 100, 0, \"{d:.0}\", microui.opt_align_center);"),
-
-        new Doc("常用控件",
-            "number / numberEx",
-            "数字框，左右拖动微调。",
-            "按住左右拖动按步长加减，Shift + 点击可键入。",
-            "参数：number(&值, 步长) / numberEx(&值, 步长, 格式串, 对齐)\n"
-            + "返回：数值变化时含 res_change。\n\n"
-            + "用法要点：\n"
-            + "1. 每拖动 1 像素加减一个步长，步长常设 1 或 0.1。\n"
-            + "2. Shift + 点击可直接输入数值。\n"
-            + "3. 需要范围限制时，自己用 std.math.clamp 夹一下。",
-            "var count: f32 = 1;\n"
-            + "_ = ctx.number(&count, 1);"),
-
-        new Doc("常用控件",
-            "textbox / textboxEx",
-            "单行输入框，文字写进缓冲区。",
-            "点击聚焦弹出键盘，可编辑文字。",
-            "参数：textbox(&缓冲区) / textboxEx(&缓冲区, 选项)\n"
-            + "返回：回车提交时含 res_submit；文字变化时含 res_change。\n\n"
-            + "缓冲区必须是 [N]u8，并以 0 结尾。\n\n"
-            + "用法要点：\n"
-            + "1. 缓冲区要比预计输入略大，至少留 1 字节给结尾的 0。\n"
-            + "2. 安卓后端会在聚焦时自动拉起输入法并定位候选窗。\n"
-            + "3. 连续多个输入框会用各自的缓冲区地址区分 id，不会串焦点。",
-            "var input = @as([64]u8, @splat(0));\n"
-            + "if ((ctx.textbox(&input) & microui.res_submit) != 0) {\n"
-            + "    // 回车提交\n"
+            + "1. 宽、高都给 dp，按钮会按这个矩形绘制和命中。\n"
+            + "2. 自定义颜色时注意文字与底色对比度。",
+            "if (u.buttonColor(\"删除\", 24, 300, 120, 40,\n"
+            + "        ui.Color.init(180, 40, 40, 255), ui.white)) {\n"
+            + "    // ...\n"
             + "}"),
 
-        new Doc("常用控件",
-            "buttonEx",
-            "带图标或自定义对齐的按钮。",
-            "图标按钮，或文字不居中的按钮。",
-            "参数：buttonEx(文字或 null, 图标 id 或 null, 选项)\n"
-            + "返回：被点击时非 0。\n\n"
+        new Doc("绘制",
+            "text / centerText",
+            "精确位置画一行文字。",
+            "text 左上对齐；centerText 在给定宽度内水平居中。",
+            "参数：text(文字, x, y, 颜色)\n"
+            + "      centerText(文字, x, 宽, y, 颜色)\n"
+            + "y 是文字顶部，字号 16dp。\n\n"
             + "用法要点：\n"
-            + "1. 文字传 null 时，会用图标 id 生成控件 id。\n"
-            + "2. 图标 id 来自 microui.Icon 枚举，例如 @intFromEnum(microui.Icon.check)。\n"
-            + "3. 对齐用 opt_align_center / opt_align_right。",
-            "if (ctx.buttonEx(null, @intFromEnum(microui.Icon.check), microui.opt_align_center) != 0) {\n"
-            + "    // 点击图标按钮\n"
+            + "1. 需要固定位置、表单对齐时用它们，不要依赖流式光标。\n"
+            + "2. 颜色来自 ui.ink / sub 或 ui.Color.init。",
+            "u.text(\"用户名\", 24, 120, ui.sub);\n"
+            + "u.centerText(\"已保存\", 0, u.width, 160, ui.accent);"),
+
+        new Doc("绘制",
+            "rect / roundRect",
+            "实心矩形与圆角矩形。",
+            "卡片、分割线、按钮底色都用它。",
+            "参数：rect(x, y, 宽, 高, 颜色)\n"
+            + "      roundRect(x, y, 宽, 高, 圆角, 颜色)\n\n"
+            + "用法要点：\n"
+            + "1. 坐标和尺寸都是 dp，原点左上角。\n"
+            + "2. 圆角会自动限制在半宽 / 半高以内。\n"
+            + "3. 绘制顺序就是叠放顺序，后画的盖住先画的。",
+            "u.roundRect(16, 80, u.width - 32, 120, 16, ui.surface);\n"
+            + "u.rect(16, 240, u.width - 32, 1, ui.sub);"),
+
+        new Doc("绘制",
+            "颜色",
+            "预置颜色与自定义颜色。",
+            "ui.bg / surface / ink / sub / accent / white。",
+            "参数：ui.Color.init(r, g, b, a)\n\n"
+            + "用法要点：\n"
+            + "1. 预置色是 Material 3 浅色配色，直接用于文字和卡片。\n"
+            + "2. 自定义颜色时 a 不写默认 255（不透明）。\n"
+            + "3. 颜色对象是值类型，可以存到模块变量里复用。",
+            "const warn = ui.Color.init(180, 40, 40, 255);\n"
+            + "u.text(\"注意\", 24, 200, warn);"),
+
+        new Doc("原理",
+            "项目结构",
+            "四个文件各管一件事。",
+            "app.zig 业务；core/ui.zig 绘制指令；core/entry.zig JNI 入口；Java 壳负责画布。",
+            "文件分工：\n"
+            + "- app.zig：onFrame 与界面状态，日常只改这里。\n"
+            + "- core/ui.zig：把控件编码成绘制指令，维护流式光标与按钮编号。\n"
+            + "- core/entry.zig：导出 JNI 方法，连接 Java View 与 Zig。\n"
+            + "- Android 壳（ViewActivity.java）：Canvas 绘制、触摸命中、回传点击序号。\n\n"
+            + "编译只依赖 Zig 源码，不链接 SDL；Java 壳随模板 APK 提供。",
+            "项目根/\n"
+            + "  app.zig\n"
+            + "  core/\n"
+            + "    entry.zig\n"
+            + "    ui.zig\n"
+            + "  config.json"),
+
+        new Doc("原理",
+            "调用链",
+            "一帧界面如何从 Zig 走到屏幕上。",
+            "View.onDraw → nativeFrame → ui.begin/onFrame/end → 拷贝指令 → Java 解析并绘制。",
+            "顺序：\n"
+            + "1. View 尺寸确定时调 nativeStart(w, h, density) 记录密度。\n"
+            + "2. 每次 onDraw 调 nativeFrame(w, h, byte[])。\n"
+            + "3. Zig 把 app.onFrame 产生的指令写进内部缓冲区。\n"
+            + "4. entry.zig 通过 JNI 的 SetByteArrayRegion 拷进 Java 的 byte[]。\n"
+            + "5. View 用 ByteBuffer(LITTLE_ENDIAN) 逐条解析并画到 Canvas。\n\n"
+            + "整条链路没有 EGL / SurfaceView，首帧只受 Activity 启动与一次绘制影响。",
+            "onDraw()\n"
+            + "  -> nativeFrame(width, height, buf)  // Zig\n"
+            + "  -> ui.begin -> app.onFrame -> ui.end\n"
+            + "  -> SetByteArrayRegion(buf)\n"
+            + "  -> Java 解析指令 -> Canvas.draw*"),
+
+        new Doc("原理",
+            "绘制指令协议",
+            "Zig 和 Java 之间只传一串小端 int32。",
+            "op 后接固定字段；文字按“长度 + UTF-8 + 4 字节对齐”追加。",
+            "指令（所有坐标 Zig 已换算成像素）：\n"
+            + "1 RECT:   x, y, w, h, color\n"
+            + "2 ROUND:  x, y, w, h, radius, color\n"
+            + "3 TEXT:   x, y, w, align, size, color, len, 文本\n"
+            + "4 BUTTON: x, y, w, h, size, fill, textColor, len, 文本\n\n"
+            + "约定：\n"
+            + "- align：0 左对齐，1 在 w 内居中，2 右对齐。\n"
+            + "- BUTTON 的 w = 0 表示按文字自动宽度并居中。\n"
+            + "- 文本 UTF-8 后补 0 到 4 字节边界，Java 按同样规则跳过。\n"
+            + "- 颜色是 ARGB（0xAARRGGBB）。",
+            "// ui.zig 编码\n"
+            + "putU32(OP_TEXT);\n"
+            + "putI32(px(x));\n"
+            + "putI32(px(y));\n"
+            + "putI32(px(w));\n"
+            + "putI32(alignment);\n"
+            + "putI32(px(size));\n"
+            + "putU32(color.argb());\n"
+            + "putI32(@intCast(s.len));\n"
+            + "putBytes(s);"),
+
+        new Doc("原理",
+            "新增绘制指令",
+            "以画圆为例，两端各加一段。",
+            "先在 ui.zig 编码，再在 ViewActivity.onDraw 里解析并绘制。",
+            "步骤：\n"
+            + "1. ui.zig 顶部加 op 常量（例如 OP_CIRCLE = 5）。\n"
+            + "2. 在 Ui 里加方法，检查 fits 后按固定字段写入。\n"
+            + "3. ViewActivity 的解析循环增加同名常量与分支。\n"
+            + "4. 指令里的坐标是像素；需要 dp 时在 Zig 侧用 px() 换算。\n"
+            + "5. 绘制顺序就是指令顺序，后画的覆盖先画的。",
+            "// ui.zig\n"
+            + "const OP_CIRCLE: u32 = 5;\n"
+            + "pub fn circle(self: *Ui, x: i32, y: i32, r: i32, c: Color) void {\n"
+            + "    if (!fits(4 + 4 * 4)) return;\n"
+            + "    putU32(OP_CIRCLE);\n"
+            + "    putI32(px(x)); putI32(px(y)); putI32(px(r));\n"
+            + "    putU32(c.argb());\n"
+            + "}\n\n"
+            + "// ViewActivity\n"
+            + "} else if (op == OP_CIRCLE) {\n"
+            + "    float x = bb.getInt(), y = bb.getInt(), r = bb.getInt();\n"
+            + "    fill.setColor(bb.getInt());\n"
+            + "    canvas.drawCircle(x, y, r, fill);\n"
             + "}"),
 
-        // ---------------------------------------------------------- 折叠与滚动
-        new Doc("折叠与滚动",
-            "header / headerEx",
-            "可折叠的标题。",
-            "点击展开/收起下面的内容。",
-            "参数：header(文字) / headerEx(文字, 选项)\n"
-            + "返回：展开时非 0，这时才需要绘制内部内容。\n\n"
-            + "用法要点：\n"
-            + "1. 必须用 if 包住内部内容，收起时才不会绘制。\n"
-            + "2. 加 opt_expanded 可以让初始状态就是展开的。\n"
-            + "3. 需要树形层级时用 beginTreeNode。",
-            "if (ctx.headerEx(\"高级选项\", microui.opt_expanded) != 0) {\n"
-            + "    ctx.label(\"展开后可见的内容\");\n"
+        new Doc("原理",
+            "Java → Zig 新增接口",
+            "让 View 调到一个新的 Zig 函数。",
+            "Java 声明 native 方法，Zig 按固定规则导出同名符号。",
+            "命名规则：Java_包名_类名_方法名，点全部换成下划线。\n"
+            + "参数对应：int→c_int，float→f32，byte[]→?*anyopaque。\n\n"
+            + "注意：\n"
+            + "1. 方法不要重载；有重载时符号要带签名后缀，建议直接取唯一名字。\n"
+            + "2. 静态方法与实例方法都先收 env，再收 class/this。\n"
+            + "3. 改类名或包名时，Zig 的导出名必须同步。",
+            "// Java\n"
+            + "private static native void nativeVibrate(int ms);\n\n"
+            + "// Zig (entry.zig)\n"
+            + "export fn Java_org_libsdl_app_ViewActivity_nativeVibrate(\n"
+            + "    env: ?*anyopaque, cls: ?*anyopaque, ms: c_int,\n"
+            + ") callconv(.c) void { /* ... */ }"),
+
+        new Doc("原理",
+            "Zig → Java 调用",
+            "通过 JNIEnv 的函数表调用 Java 方法。",
+            "env 第一个指针是函数表；按下标取函数并强转签名。",
+            "模板里已经用到 SetByteArrayRegion（下标 208）。\n"
+            + "调用其它方法的步骤：\n"
+            + "1. 从 NDK 的 jni.h 查 JNINativeInterface 中函数的下标与签名。\n"
+            + "2. FindClass / GetMethodID 拿方法，或把 jclass 缓存成全局引用。\n"
+            + "3. 通过函数表下标强转为函数指针后调用。\n"
+            + "4. 注意局部引用数量与线程：nativeFrame 在 UI 线程执行。\n"
+            + "5. 下标写错会直接崩溃，改完先在模拟器验证。",
+            "const JniEnv = extern struct { table: [*]const *const anyopaque };\n"
+            + "const e: *const JniEnv = @ptrCast(@alignCast(env.?));\n"
+            + "const call: *const fn (?*anyopaque, ?*anyopaque,\n"
+            + "    c_int, c_int, [*]const u8) callconv(.c) void =\n"
+            + "    @ptrCast(@alignCast(e.table[208])); // SetByteArrayRegion\n"
+            + "call(env, arr, 0, len, data.ptr);"),
+
+        new Doc("坐标",
+            "dp 与像素",
+            "业务按 dp 写，出口统一换算成像素。",
+            "View 传入 density，ui.zig 的 px() 负责四舍五入。",
+            "规则：\n"
+            + "1. app.zig 与 ui.zig 的公开接口全部用 dp，原点左上角。\n"
+            + "2. 屏幕尺寸 u.width / u.height 是 dp，已扣除状态栏区域。\n"
+            + "3. 生成指令前用 px() 转成像素，Java 不再乘密度。\n"
+            + "4. 按钮自动宽度由 Java 用 Paint.measureText 计算，再加 48dp 内边距。",
+            "fn px(v: i32) i32 {\n"
+            + "    return @intFromFloat(\n"
+            + "        @as(f32, @floatFromInt(v)) * density + 0.5);\n"
             + "}"),
 
-        new Doc("折叠与滚动",
-            "beginTreeNode / endTreeNode",
-            "树节点，缩进 + 展开箭头。",
-            "按层级缩进显示，点击箭头展开/收起。",
-            "参数：beginTreeNode(文字) / beginTreeNodeEx(文字, 选项)\n"
-            + "返回：展开时非 0，此时在内部绘制子项，最后调用 endTreeNode。\n\n"
-            + "用法要点：\n"
-            + "1. 节点文字就是 id，同帧出现同名节点要 pushId 区分。\n"
-            + "2. 只在展开分支里调用 endTreeNode，保持配对。\n"
-            + "3. 可以层层嵌套，实现多级树。",
-            "if (ctx.beginTreeNode(\"设置\") != 0) {\n"
-            + "    ctx.label(\"子项\");\n"
-            + "    ctx.endTreeNode();\n"
-            + "}"),
+        new Doc("坐标",
+            "字体与文字",
+            "使用系统默认字体，无需打包字体文件。",
+            "标题 26dp、说明 14dp、正文 16dp；中文由系统字体覆盖。",
+            "说明：\n"
+            + "1. 文字由 Java Paint 绘制，Typeface.DEFAULT，支持中英文。\n"
+            + "2. ui.title / caption / text 的字号已固定；自定义字号需要扩展 TEXT 指令。\n"
+            + "3. 自动宽度按钮依赖 measureText，换字体后宽度会自动适配。\n"
+            + "4. 项目里没有 font.ttf；改字体请使用系统字体或扩展绘制层。",
+            "textPaint.setTypeface(Typeface.DEFAULT);\n"
+            + "textPaint.setTextSize(16 * density);\n"
+            + "canvas.drawText(s, x, y - textPaint.ascent(), textPaint);"),
 
-        new Doc("折叠与滚动",
-            "beginPanel / beginPanelEx",
-            "带背景和滚动条的面板。",
-            "内容超出高度时出现滚动条，可独立滚动。",
-            "参数：beginPanel(名字) / beginPanelEx(名字, 选项)\n"
-            + "返回：无；必须配对调用 endPanel。\n\n"
-            + "用法要点：\n"
-            + "1. 面板本身是布局里的一个矩形，先用 layoutRow 给出宽高。\n"
-            + "2. 面板内部是独立的滚动容器，超出部分自动可滚。\n"
-            + "3. 名字用于生成 id，同帧同名面板会共享滚动状态。",
-            "ctx.layoutRow(1, &.{ 300 }, 120);\n"
-            + "ctx.beginPanel(\"日志\");\n"
-            + "ctx.layoutRow(1, &.{-1}, -1);\n"
-            + "ctx.text(\"面板里的内容\");\n"
-            + "ctx.endPanel();"),
+        new Doc("输入",
+            "触摸与命中",
+            "Java 用上一帧的按钮矩形做命中测试。",
+            "点中后把按钮序号回传，下一帧 ui.button 返回 true。",
+            "流程：\n"
+            + "1. View 绘制时记录每个 BUTTON 的像素矩形，顺序与 Zig 编号一致。\n"
+            + "2. ACTION_DOWN 记住按下的序号，ACTION_UP 命中同一按钮才算点击。\n"
+            + "3. 点击后调用 nativeSetClick(序号) 并重绘。\n"
+            + "4. entry 把序号交给 ui，ui.end 后清空，只生效一帧。\n\n"
+            + "因此 onFrame 里按钮顺序必须稳定，不要用 if 跳过按钮。",
+            "// ViewActivity\n"
+            + "nativeSetClick(index);\n"
+            + "invalidate();\n\n"
+            + "// app.zig\n"
+            + "if (u.button(\"保存\")) { /* 点击处理 */ }"),
 
-        // ---------------------------------------------------------- 窗口与弹窗
-        new Doc("窗口与弹窗",
-            "beginWindowEx / endWindow",
-            "创建一个独立窗口。",
-            "带标题栏的窗口，可拖动、缩放、关闭。",
-            "参数：beginWindowEx(标题, 矩形, 选项) / beginWindow(标题, 矩形)\n"
-            + "返回：窗口打开时非 0，此时才绘制内容，最后必须 endWindow。\n\n"
-            + "常用选项：\n"
-            + "- opt_no_resize：禁止缩放\n"
-            + "- opt_no_close：去掉关闭按钮\n"
-            + "- opt_no_title：不显示标题栏\n"
-            + "- opt_auto_size：窗口随内容自动大小\n\n"
-            + "用法要点：\n"
-            + "1. 必须判断返回值非 0，再进入 begin / end 配对绘制。\n"
-            + "2. 矩形只在窗口第一次创建时使用，之后会记住上次的位置和大小。",
-            "if (ctx.beginWindowEx(\"我的窗口\", microui.Rect.init(10, 20, 320, 240),\n"
-            + "        microui.opt_no_resize | microui.opt_no_close) != 0) {\n"
-            + "    ctx.label(\"Hello\");\n"
-            + "    ctx.endWindow();\n"
-            + "}"),
-
-        new Doc("窗口与弹窗",
-            "openPopup / beginPopup / endPopup",
-            "点击后弹出的小窗口。",
-            "在点击位置附近弹出，点外部自动关闭。",
-            "参数：openPopup(名字)；beginPopup(名字) 返回非 0 时绘制内容；endPopup。\n\n"
-            + "用法要点：\n"
-            + "1. openPopup 与 beginPopup 必须使用同一个名字。\n"
-            + "2. 弹窗自带 opt_popup，点击窗口外部会自动关闭。\n"
-            + "3. 同名窗口和弹窗会共用同一个容器，不要混用名字。",
-            "if (ctx.button(\"打开\") != 0) ctx.openPopup(\"弹窗\");\n"
-            + "if (ctx.beginPopup(\"弹窗\") != 0) {\n"
-            + "    ctx.label(\"弹窗内容\");\n"
-            + "    ctx.endPopup();\n"
-            + "}"),
-
-        // ---------------------------------------------------------- 布局进阶
-        new Doc("布局进阶",
-            "layoutBeginColumn / layoutEndColumn",
-            "把一行分成左右多列。",
-            "多列并排，各自独立布局。",
-            "参数：layoutBeginColumn() / layoutEndColumn()，必须成对出现。\n\n"
-            + "用法要点：\n"
-            + "1. 每列内部仍然要用 layoutRow 规划自己的行。\n"
-            + "2. 列宽由外层 layoutRow 决定。\n"
-            + "3. 适合左右两栏、卡片网格这类并排布局。",
-            "ctx.layoutBeginColumn();\n"
-            + "ctx.layoutRow(1, &.{-1}, 0);\n"
-            + "ctx.label(\"左列\");\n"
-            + "ctx.layoutEndColumn();\n"
-            + "ctx.layoutBeginColumn();\n"
-            + "ctx.layoutRow(1, &.{-1}, 0);\n"
-            + "ctx.label(\"右列\");\n"
-            + "ctx.layoutEndColumn();"),
-
-        new Doc("布局进阶",
-            "layoutWidth / layoutHeight / layoutSetNext",
-            "微调下一块布局的尺寸或位置。",
-            "精确控制控件宽高，或直接指定矩形。",
-            "参数：\n"
-            + "- layoutWidth(宽度)：设置当前行控件宽度，-1 占满。\n"
-            + "- layoutHeight(高度)：设置当前行高度。\n"
-            + "- layoutSetNext(矩形, 是否相对)：强行指定下一个控件的位置和大小。\n\n"
-            + "用法要点：\n"
-            + "1. 一般布局够用，需要异形界面时才用。\n"
-            + "2. layoutSetNext 第二个参数传 true 表示相对当前布局位置。\n"
-            + "3. 用 layoutNext() 可以取出下一个控件的矩形，自己拿去做自绘。",
-            "ctx.layoutRow(1, &.{-1}, 24);\n"
-            + "ctx.layoutWidth(-1);\n"
-            + "ctx.label(\"占满整行\");"),
-
-        new Doc("布局进阶",
-            "pushId / popId",
-            "给控件 id 加一层命名空间。",
-            "同名控件互不干扰，各自独立。",
-            "参数：pushId(数据) / popId()，必须成对。\n\n"
-            + "什么时候需要：\n"
-            + "1. 循环里创建多个同名控件（比如列表里的按钮）。\n"
-            + "2. 结构相同、文字也相同的多个控件。\n"
-            + "3. 嵌套容器里可能出现重名时。\n\n"
-            + "数据可以是字符串、整数、变量地址等任意字节，只要同一帧内唯一即可。",
-            "var key: usize = 42;\n"
-            + "ctx.pushId(std.mem.asBytes(&key));\n"
-            + "// 这里创建的控件 id 会带上 key\n"
-            + "ctx.popId();"),
-
-        // ---------------------------------------------------------- 自绘与主题
-        new Doc("自绘与主题",
-            "drawRect / drawControlText",
-            "直接画色块和文字，不参与布局。",
-            "可画色卡、进度条、自定义背景。",
-            "参数：drawRect(矩形, 颜色)；drawControlText(文字, 矩形, 颜色 id, 对齐)。\n\n"
-            + "用法要点：\n"
-            + "1. 矩形一般用 layoutNext() 取，避免和布局打架。\n"
-            + "2. 颜色用 microui.Color.init(r, g, b, a)，各分量取值 0-255。\n"
-            + "3. drawRect 会被当前裁剪区裁剪，在面板/弹窗里绘制也安全。",
-            "const r = ctx.layoutNext();\n"
-            + "ctx.drawRect(r, microui.Color.init(80, 160, 255, 255));\n"
-            + "ctx.drawControlText(\"#50A0FF\", r, .text, microui.opt_align_center);"),
-
-        new Doc("自绘与主题",
-            "drawText / drawIcon / drawBox",
-            "画文字、图标、空心边框。",
-            "可精确定位文字和图标，画出边框。",
-            "参数：\n"
-            + "- drawText(文字, 位置, 颜色)：位置是左上角坐标。\n"
-            + "- drawIcon(图标 id, 矩形, 颜色)：图标铺满矩形。\n"
-            + "- drawBox(矩形, 颜色)：画 1 像素宽的边框。\n\n"
-            + "用法要点：\n"
-            + "1. 三者都不参与布局，坐标要自己计算。\n"
-            + "2. 图标 id 来自 microui.Icon 枚举。\n"
-            + "3. 大量自绘建议放在窗口或面板内部，自动裁剪不越界。",
-            "ctx.drawBox(ctx.layoutNext(), microui.Color.init(80, 160, 255, 255));"),
-
-        new Doc("自绘与主题",
-            "style.colors / applyTheme",
-            "改颜色、间距、控件尺寸。",
-            "整体配色与控件密度改变（例如暗色主题）。",
-            "参数：ctx.style.colors[颜色 id] = 颜色；applyTheme 是 App.init 传入的一次性回调。\n\n"
-            + "用法要点：\n"
-            + "1. applyTheme 在启动时调用一次，适合放整套主题。\n"
-            + "2. 颜色 id 来自 microui.ColorId，例如 button、button_hover、text、window_bg。\n"
-            + "3. 还能修改 padding、title_height、thumb_size 等尺寸字段。",
-            "ctx.style.colors[@intFromEnum(microui.ColorId.button)] =\n"
-            + "    microui.Color.init(52, 58, 70, 255);"),
-
-        // ---------------------------------------------------------- 底层
-        new Doc("底层：自己写循环时才用",
-            "begin / end",
-            "手动跑一帧的开始和结束。",
-            "控制每帧的命令收集与状态收尾。",
-            "参数：begin() / end()，必须成对。\n\n"
-            + "App 框架已经替你调用，只有自己写事件循环时才需要：\n"
-            + "ctx.begin();\n"
-            + "// 画控件\n"
-            + "ctx.end();\n\n"
-            + "用法要点：\n"
-            + "1. begin 清空上一帧命令，并计算鼠标位移。\n"
-            + "2. end 处理滚动、焦点、窗口层级，并重置本帧临时输入。\n"
-            + "3. 不成对调用会触发断言失败。",
-            "ctx.begin();\n"
-            + "ctx.layoutRow(1, &.{-1}, 0);\n"
-            + "ctx.label(\"自己管理帧\");\n"
-            + "ctx.end();"),
-
-        new Doc("底层：自己写循环时才用",
-            "inputMouse* / inputKey* / inputText / inputScroll",
-            "把触摸、键盘事件喂给 microui。",
-            "自建后端时，点击、滚动、输入才会生效。",
-            "常用输入函数：\n"
-            + "- inputMouseMove(x, y)\n"
-            + "- inputMouseDown(x, y, 按钮)；inputMouseUp(x, y, 按钮)，按钮常用 1 表示左键\n"
-            + "- inputScroll(dx, dy)：滚轮/滑动滚动\n"
-            + "- inputKeyDown(key)；inputKeyUp(key)\n"
-            + "- inputText(\"文字\")：输入法上屏文字\n\n"
-            + "用法要点：\n"
-            + "1. 每帧先处理事件并调用这些函数，再 begin 和绘制。\n"
-            + "2. 安卓输入法整句提交用 inputText，内部会保证 UTF-8 不被截断。\n"
-            + "3. App 框架已在后端 poll 里做好映射，一般不需要自己调用。",
-            "ctx.inputMouseMove(100, 80);\n"
-            + "ctx.inputMouseDown(100, 80, 1);\n"
-            + "// 下一帧\n"
-            + "ctx.inputMouseUp(100, 80, 1);"),
-
-        new Doc("底层：自己写循环时才用",
-            "pushClipRect / popClipRect / setClip",
-            "限制绘制区域。",
-            "超出指定矩形的部分不会被画出来。",
-            "参数：\n"
-            + "- pushClipRect(矩形)：进入新的裁剪区，与当前区取交集。\n"
-            + "- popClipRect()：退出裁剪区，必须成对。\n"
-            + "- setClip(矩形)：给渲染器发一条立即设置裁剪的命令。\n\n"
-            + "用法要点：\n"
-            + "1. 滚动面板和弹窗内部都靠裁剪防止内容溢出。\n"
-            + "2. 自己画自定义控件时，超出范围的内容要手动裁剪。\n"
-            + "3. 裁剪栈必须严格成对，否则断言失败。",
-            "ctx.pushClipRect(microui.Rect.init(0, 0, 200, 100));\n"
-            + "ctx.drawRect(microui.Rect.init(0, 0, 400, 300),\n"
-            + "    microui.Color.init(255, 0, 0, 255));\n"
-            + "ctx.popClipRect();"),
+        new Doc("调试",
+            "常见问题",
+            "白屏、点击无效、启动崩溃先看这里。",
+            "白屏看 logcat；点击无效查按钮顺序；崩溃查 JNI 符号名。",
+            "排查顺序：\n"
+            + "1. 白屏 / 闪退：adb logcat 搜 AndroidRuntime 与 libmicrozig。\n"
+            + "2. 点击无效：确认按钮顺序稳定，且按钮矩形确实被绘制。\n"
+            + "3. 启动崩溃：检查 native 方法名与 Zig 导出名是否完全一致。\n"
+            + "4. 不是应用项目：缺 core/entry.zig 时会提示类型不匹配。\n"
+            + "5. 改完 Java 壳需要重新构建模板 APK，只改 app.zig 不用。",
+            "adb logcat -s AndroidRuntime libc DEBUG\n"
+            + "# 或\n"
+            + "adb logcat | findstr /i \"microzig FATAL\""),
     };
+
+    // ==================================================================== 游戏项目
+    // 游戏项目用 SDL3 绘制；文档讲 game.zig 的公开接口。
+
+    private static final Doc[] GAME_DOCS = {
+        new Doc("入门",
+            "onFrame",
+            "游戏主循环每帧调用一次。",
+            "在这里更新状态并绘制画面，约 60 次/秒。",
+            "参数：fn onFrame(g: *game.Game) void\n返回：无\n\n"
+            + "用法要点：\n"
+            + "1. 第一句通常用 g.clear 清屏，否则会叠上一帧。\n"
+            + "2. g.dt 是距上一帧的秒数，运动量乘它才是匀速。\n"
+            + "3. 启动代码在 core/entry.zig，主循环在 core/game.zig。",
+            "pub fn onFrame(g: *game.Game) void {\n"
+            + "    g.clear(game.black);\n"
+            + "    g.rect(40, 40, 56, 56, game.accent);\n"
+            + "}"),
+
+        new Doc("绘制",
+            "clear",
+            "用纯色清屏。",
+            "填充整个可用区域，一般每帧第一句。",
+            "参数：clear(颜色)\n返回：无\n\n"
+            + "用法要点：\n"
+            + "1. 不清屏时上一帧的内容会留在画面上。\n"
+            + "2. 想用图片当背景时，后续可以补 SDL 贴图绑定后自己绘制。",
+            "g.clear(game.Color.init(16, 18, 24, 255));"),
+
+        new Doc("绘制",
+            "rect",
+            "画实心矩形。",
+            "玩家、障碍物、进度条都可以用它。",
+            "参数：rect(x, y, 宽, 高, 颜色)\n坐标与尺寸单位 dp。\n\n"
+            + "用法要点：\n"
+            + "1. x / y 是左上角。\n"
+            + "2. 宽或高 <= 0 时直接跳过。\n"
+            + "3. 后画的矩形盖住先画的。",
+            "g.rect(player_x, player_y, 56, 56, game.accent);"),
+
+        new Doc("绘制",
+            "text",
+            "画一行文字。",
+            "分数、提示、调试信息；字号固定 20dp。",
+            "参数：text(文字, x, y, 颜色)\n(x, y) 是文字左上角。\n\n"
+            + "用法要点：\n"
+            + "1. 文字按内容缓存纹理，分数变化会重新栅格化，属于正常开销。\n"
+            + "2. 超过 96 字节的单行文字不会绘制，长文本请自己拆分。\n"
+            + "3. 需要更多字号时，可以在 core/game.zig 里再开一个字体。",
+            "g.text(\"Score 100\", 24, 24, game.white);"),
+
+        new Doc("循环",
+            "dt",
+            "每帧时间（秒）。",
+            "用于把速度换算成每帧位移。",
+            "参数：g.dt，f32\n\n"
+            + "用法要点：\n"
+            + "1. 位置更新写成 x += speed * g.dt。\n"
+            + "2. dt 最大限制为 0.05 秒，切后台回来不会一次跳太远。\n"
+            + "3. 固定步长逻辑可以自己累加 dt 处理。",
+            "x += speed_x * g.dt;\n"
+            + "y += speed_y * g.dt;"),
+
+        new Doc("输入",
+            "触摸",
+            "按住状态与点击事件。",
+            "g.touch_down 是否按住；g.tapped 本帧松手。",
+            "字段：touch_down: bool、touch_x / touch_y: f32、tapped: bool\n"
+            + "坐标单位 dp，原点在状态栏下方。\n\n"
+            + "用法要点：\n"
+            + "1. 点击计分 / 开火通常用 g.tapped。\n"
+            + "2. 拖动或按住移动用 touch_down + touch_x / touch_y。\n"
+            + "3. 只跟踪第一根手指。",
+            "if (g.tapped) score += 1;\n"
+            + "if (g.touch_down) {\n"
+            + "    g.rect(g.touch_x - 8, g.touch_y - 8, 16, 16, game.white);\n"
+            + "}"),
+
+        new Doc("循环",
+            "画面尺寸",
+            "当前可用区域。",
+            "g.width / g.height（dp），已避开状态栏。",
+            "字段：width: f32、height: f32\n\n"
+            + "用法要点：\n"
+            + "1. 旋转屏幕后尺寸会变化，每帧读取即可。\n"
+            + "2. 做边界反弹时用它们限制物体范围。",
+            "if (x + size > g.width) {\n"
+            + "    x = g.width - size;\n"
+            + "}"),
+
+        new Doc("原理",
+            "项目结构",
+            "四个文件的分工。",
+            "app.zig 游戏逻辑；core/game.zig 循环与绘制；core/sdl3_android.zig 绑定；core/entry.zig 入口。",
+            "- app.zig：onFrame 与游戏状态。\n"
+            + "- core/game.zig：窗口、主循环、触摸、绘制、文字缓存。\n"
+            + "- core/sdl3_android.zig：SDL3 / SDL_ttf 的 extern 声明。\n"
+            + "- core/entry.zig：导出 SDL_main，启动 game.run。\n"
+            + "- core/font.ttf：编译期嵌入，用于 g.text。",
+            "项目根/\n"
+            + "  app.zig\n"
+            + "  core/\n"
+            + "    entry.zig\n"
+            + "    game.zig\n"
+            + "    sdl3_android.zig\n"
+            + "    font.ttf"),
+
+        new Doc("原理",
+            "SDL 绑定方式",
+            "手写 extern，不依赖 C 头文件。",
+            "声明函数与结构体布局，链接 SDL3 与 SDL3_ttf。",
+            "做法：\n"
+            + "1. 在 core/sdl3_android.zig 里写 extern fn，名字与 SDL3 完全一致。\n"
+            + "2. 返回 bool 的函数在 SDL3 里是 SDL_bool（c_int），不是 bool。\n"
+            + "3. 结构体按头文件字段顺序用 extern struct 声明，指针 8 字节对齐。\n"
+            + "4. 构建时链接 ./sdl/libSDL3.so 与 ./sdl/libSDL3_ttf.so（配方已配好）。\n"
+            + "5. 字符串参数用 [*:0]const u8，SDL 结构体用 *SDL_XXX。",
+            "// sdl3_android.zig\n"
+            + "pub const SDL_FRect = extern struct {\n"
+            + "    x: f32, y: f32, w: f32, h: f32,\n"
+            + "};\n"
+            + "extern fn SDL_RenderFillRect(r: *SDL_Renderer,\n"
+            + "    rect: *const SDL_FRect) bool;"),
+
+        new Doc("原理",
+            "新增 SDL 调用",
+            "以读取窗口标题为例。",
+            "查 SDL3 头文件的签名，写 extern，再加一个 pub const 别名。",
+            "步骤：\n"
+            + "1. 在 SDL3 文档或头文件里找到函数签名。\n"
+            + "2. 按 C 类型映射：int→c_int，Uint32→u32，SDL_bool 按 c_int 处理。\n"
+            + "3. extern 声明后加 pub const 导出别名，业务里用别名调用。\n"
+            + "4. 结构体 / 枚举要一起声明，字段顺序不能错。\n"
+            + "5. 加完先在模拟器编译运行；绑定错误通常表现为崩溃或返回值异常。",
+            "extern fn SDL_GetWindowTitle(window: *SDL_Window) [*:0]const u8;\n"
+            + "pub const getWindowTitle = SDL_GetWindowTitle;\n\n"
+            + "// 使用\n"
+            + "const title = sdl.getWindowTitle(window);"),
+
+        new Doc("原理",
+            "主循环",
+            "一帧的执行顺序是固定的。",
+            "事件 → dt → onFrame → renderPresent → delay(16)。",
+            "顺序：\n"
+            + "1. 轮询所有 SDL 事件，更新触摸与退出状态。\n"
+            + "2. 计算 dt（秒），超过 0.05 截断。\n"
+            + "3. 调用 app.onFrame 更新逻辑并绘制。\n"
+            + "4. renderPresent 把画面提交到屏幕。\n"
+            + "5. delay(16) 控制约 60fps；主循环里不要做阻塞操作。",
+            "while (true) {\n"
+            + "    pollEvents();\n"
+            + "    const dt = calcDt();\n"
+            + "    onFrame(&g);\n"
+            + "    _ = sdl.renderPresent(renderer);\n"
+            + "    sdl.delay(16);\n"
+            + "}"),
+
+        new Doc("绘制",
+            "添加贴图",
+            "先补绑定，再用纹理绘制。",
+            "图片可编进 .so，也可以运行时读取；纹理启动时创建一次。",
+            "步骤：\n"
+            + "1. 在 sdl3_android.zig 补 SDL_CreateTexture、SDL_UpdateTexture、\n"
+            + "   SDL_RenderTexture 等声明。\n"
+            + "2. 用 @embedFile(\"player.png\") 把图片编进 .so，或用 SDL_IOFromFile 读取。\n"
+            + "3. 启动时创建纹理，不要每帧创建。\n"
+            + "4. 每帧用 SDL_RenderTexture 画到目标矩形。\n"
+            + "5. 纹理尺寸是像素，绘制坐标仍按 dp 乘密度。",
+            "var dst = sdl.SDL_FRect{ .x = x, .y = y, .w = w, .h = h };\n"
+            + "_ = sdl.renderTexture(renderer, tex, null, &dst);"),
+
+        new Doc("进阶",
+            "音频与其他子系统",
+            "需要时再初始化，不用的子系统不要开。",
+            "SDL_Init 可以按位或组合标志，音频、手柄各有独立接口。",
+            "说明：\n"
+            + "1. 音频：SDL_INIT_AUDIO + SDL_OpenAudioDevice，回调里填 PCM。\n"
+            + "2. 手柄：SDL_INIT_GAMEPAD，轮询 SDL_EVENT_GAMEPAD_* 事件。\n"
+            + "3. 文件：SDL_IOFromFile 读资源，配合 @embedFile 可以完全离线。\n"
+            + "4. 新增依赖的库要同时在 BuildProfile 的 libs 里登记。\n"
+            + "5. 子系统越多，启动越慢；按需开启。",
+            "if (!sdl.init(sdl.SDL_INIT_VIDEO | sdl.SDL_INIT_AUDIO)) return;"),
+
+        new Doc("调试",
+            "常见问题",
+            "启动闪退、没声音、帧率低的排查顺序。",
+            "先看 logcat，再确认绑定签名与资源路径。",
+            "排查顺序：\n"
+            + "1. 闪退：logcat 搜 AndroidRuntime、dlopen、cannot locate symbol。\n"
+            + "2. 黑屏：确认 onFrame 里先调了 g.clear，且 renderPresent 正常返回。\n"
+            + "3. 点击不准：坐标是 dp，已扣掉状态栏；用 g.touch_x / touch_y 打点确认。\n"
+            + "4. 帧率低：减少每帧创建纹理，贴图放到启动阶段。\n"
+            + "5. 模拟器与真机 ABI 不同：编译要在 arm64 或支持的翻译层上进行。",
+            "adb logcat -s AndroidRuntime SDL libc\n"
+            + "adb shell dumpsys gfxinfo <包名>"),
+    };
+
+    /** 从编辑页进入时带上项目类型：view = 应用开发文档，其它 = 游戏开发文档。 */
+    public static final String EXTRA_KIND = "extra_kind";
+    private String kind = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        kind = getIntent().getStringExtra(EXTRA_KIND);
+        if (kind == null) kind = "";
         initPalette();
 
         LinearLayout root = new LinearLayout(this);
@@ -425,7 +554,7 @@ public class DocsActivity extends ThemedActivity {
         root.setPadding(pad, pad, pad, 0);
 
         TextView head = new TextView(this);
-        head.setText("microui 文档");
+        head.setText("view".equals(kind) ? "应用开发文档" : "游戏开发文档");
         head.setTextColor(TEXT);
         head.setTypeface(Typeface.DEFAULT_BOLD);
         head.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
@@ -448,7 +577,7 @@ public class DocsActivity extends ThemedActivity {
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         // API 放第一个 tab，项目/配置/编译/字体/框架各占一页（来自 assets/docs/*.md）
-        addPage(bar, "API", buildApiPage());
+        addPage(bar, "API", buildApiPage("view".equals(kind) ? APP_DOCS : GAME_DOCS));
         addDocPages(bar);
         selectTab(0);
 
@@ -499,10 +628,10 @@ public class DocsActivity extends ThemedActivity {
     }
 
     /** API 页：原有 23 条卡片。 */
-    private View buildApiPage() {
+    private View buildApiPage(Doc[] docs) {
         LinearLayout body = pageBody();
         String lastGroup = null;
-        for (Doc d : DOCS) {
+        for (Doc d : docs) {
             if (!d.group.equals(lastGroup)) {
                 body.addView(groupHeader(d.group));
                 lastGroup = d.group;
@@ -523,6 +652,8 @@ public class DocsActivity extends ThemedActivity {
         java.util.Arrays.sort(names);
         for (String name : names) {
             if (!name.endsWith(".md")) continue;
+            // 应用项目用系统字体，没有内置 font.ttf
+            if ("view".equals(kind) && name.startsWith("04-")) continue;
             String md = readAsset("docs/" + name);
             if (md == null) continue;
             addPage(bar, tabLabel(md, name), buildDocPage(md));
@@ -671,7 +802,7 @@ public class DocsActivity extends ThemedActivity {
     private void copyCode(String code, String title) {
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm != null) {
-            cm.setPrimaryClip(ClipData.newPlainText("microui code", code));
+            cm.setPrimaryClip(ClipData.newPlainText("代码", code));
             Toast.makeText(this, "已复制：" + title, Toast.LENGTH_SHORT).show();
         }
     }

@@ -2,6 +2,8 @@
 <resources>
     <!-- 全屏 + 透明状态栏：内容延伸到状态栏下方，UI 由 SDL_GetWindowSafeArea 下移避开遮挡 -->
     <style name="AppTheme" parent="android:Theme.NoTitleBar">
+        <!-- 启动阶段（SDL 画出第一帧前）显示浅色，避免黑屏；与模板页面底色一致 -->
+        <item name="android:windowBackground">@color/splash_background</item>
         <item name="android:windowTranslucentStatus">true</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>

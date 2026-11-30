@@ -27,7 +27,7 @@ import java.util.Locale;
  * 目录布局（root = filesDir/microui）：
  *   cache/            下载缓存（<id>-<version>.<fmt> 与 .part）
  *   pkgs/<id>/        解包型包的安装目录
- *   projects/<dir>/   项目型包的落地目录（如 microui 框架源码）
+ *   projects/<dir>/   项目型包的落地目录（如游戏模板源码）
  *   state/<id>.json   安装记录（版本、sha256、大小、目标目录）
  *   tmp/              安装临时目录（成功后 rename，失败则删除）
  *   proot-tmp/        proot 的 PROOT_TMP_DIR

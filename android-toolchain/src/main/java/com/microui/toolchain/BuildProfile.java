@@ -14,19 +14,18 @@ import java.util.List;
  * 项目构建配方（插件式）。
  *
  * 一种项目类型 = 一条 profile：模板 APK、源码模板目录、入口文件、Zig 模块依赖、
- * 需要链接的库。构建器只按这些数据拼命令行，不再关心具体是 GUI 还是终端；
- * 以后要加新的项目类型（例如别的 UI 框架），在 {@link #console()} / {@link #gui(File)}
- * 旁注册一条配方即可。
+ * 需要链接的库。构建器只按这些数据拼命令行；要加新的项目类型，
+ * 在 {@link #console(File, JSONObject)} / {@link #view(File, JSONObject)} /
+ * {@link #game(File, JSONObject)} 旁注册一条配方即可。
  *
- * 项目类型写在项目根 config.json 的 "kind" 字段（gui / console），
- * 旧项目没有该字段时按 GUI 处理，并自动识别 framework/（旧模板）与平铺布局。
+ * 项目类型写在项目根 config.json 的 "kind" 字段（console / view / game）。
  *
  * 可选插件模块：
  * <pre>
  * {
- *   "kind": "gui",
+ *   "kind": "view",
  *   "modules": [
- *     { "name": "mylib", "path": "lib/mylib.zig", "deps": ["microui"] }
+ *     { "name": "mylib", "path": "lib/mylib.zig" }
  *   ]
  * }
  * </pre>
@@ -34,8 +33,9 @@ import java.util.List;
  */
 public final class BuildProfile {
 
-    public static final String KIND_GUI = "gui";
     public static final String KIND_CONSOLE = "console";
+    public static final String KIND_VIEW = "view";
+    public static final String KIND_GAME = "game";
 
     /** 一个 Zig 模块：名字、相对项目根的路径、依赖的模块名。 */
     public static final class Module {
@@ -88,8 +88,37 @@ public final class BuildProfile {
     public static BuildProfile of(File projectDir) {
         JSONObject cfg = readConfig(projectDir);
         String kind = cfg == null ? "" : cfg.optString("kind", "");
-        BuildProfile base = KIND_CONSOLE.equals(kind) ? console(projectDir, cfg) : gui(projectDir, cfg);
+        BuildProfile base;
+        if (KIND_CONSOLE.equals(kind)) base = console(projectDir, cfg);
+        else if (KIND_VIEW.equals(kind)) base = view(projectDir, cfg);
+        else base = game(projectDir, cfg);
         return appendExtras(cfg, base);
+    }
+
+    /** 应用项目：Java View 承载界面，Zig 生成绘制指令。 */
+    public static BuildProfile view(File projectDir, JSONObject cfg) {
+        List<Module> mods = new ArrayList<>();
+        mods.add(new Module("root", "core/entry.zig", "app", "ui"));
+        mods.add(new Module("ui", "core/ui.zig"));
+        mods.add(new Module("app", "app.zig", concat(new String[]{"ui"}, extraNames(cfg))));
+        return new BuildProfile(KIND_VIEW, "应用",
+                "bundled/template-view.apk", "template-view.apk",
+                "bundled/template-view", "core/entry.zig", false,
+                mods, new String[0]);
+    }
+
+    /** 游戏项目：SDL3 + SDL_ttf 的轻量游戏框架（清屏 / 矩形 / 文字 / 触摸 / 每帧 dt），
+     *  运行时壳沿用 SDL 模板 APK 里的 SDLActivity 与 SDL 库。 */
+    public static BuildProfile game(File projectDir, JSONObject cfg) {
+        List<Module> mods = new ArrayList<>();
+        mods.add(new Module("root", "core/entry.zig", "app", "game"));
+        mods.add(new Module("game", "core/game.zig", "sdl3_android"));
+        mods.add(new Module("sdl3_android", "core/sdl3_android.zig"));
+        mods.add(new Module("app", "app.zig", concat(new String[]{"game"}, extraNames(cfg))));
+        return new BuildProfile(KIND_GAME, "游戏",
+                "bundled/template.apk", "template.apk",
+                "bundled/template-game", "core/entry.zig", true,
+                mods, new String[]{"/sdl/libSDL3.so", "/sdl/libSDL3_ttf.so"});
     }
 
     /** 纯终端项目：只编译入口 + 业务代码，不链接 SDL，也不带 UI 框架。
@@ -105,48 +134,7 @@ public final class BuildProfile {
                 mods, new String[0]);
     }
 
-    /** 图形界面项目：microui + SDL 后端，框架源码位于项目的 core/、ui/ 下。
-     *  入口文件曾叫 demo.zig，旧项目仍按老名字识别。 */
-    public static BuildProfile gui(File projectDir, JSONObject cfg) {
-        String root, ui, core;
-        String entry = entryName(projectDir, "core/");
-        if (entry != null) {
-            // 新模板：core/ 放运行必需件，ui/ 放可选 UI 库
-            root = "core/" + entry;
-            ui = "ui/";
-            core = "core/";
-        } else if (new File(projectDir, "framework/demo.zig").isFile()) {
-            // 旧模板：所有框架文件平铺在 framework/ 下
-            root = "framework/demo.zig";
-            ui = "framework/";
-            core = "framework/";
-        } else {
-            // 更老的平铺项目
-            root = "demo.zig";
-            ui = "";
-            core = "";
-        }
 
-        String[] appDeps = concat(new String[]{"microui", "microui_app"}, extraNames(cfg));
-        List<Module> mods = new ArrayList<>();
-        mods.add(new Module("root", root, "microui", "microui_app", "app"));
-        mods.add(new Module("microui", ui + "microui.zig"));
-        mods.add(new Module("backend", core + "renderer_android.zig", "microui", "sdl3_android"));
-        mods.add(new Module("sdl3_android", core + "sdl3_android.zig"));
-        mods.add(new Module("microui_app", core + "microui_app.zig", "microui", "backend"));
-        mods.add(new Module("app", "app.zig", appDeps));
-        return new BuildProfile(KIND_GUI, "图形界面",
-                "bundled/template.apk", "template.apk",
-                "bundled/template-gui", root, true,
-                mods, new String[]{"/sdl/libSDL3.so", "/sdl/libSDL3_ttf.so"});
-    }
-
-    /** 入口文件名：优先 entry.zig（新），兼容旧项目的 demo.zig；都不存在返回 null。 */
-    private static String entryName(File projectDir, String prefix) {
-        if (new File(projectDir, prefix + "entry.zig").isFile()) return "entry.zig";
-        if (new File(projectDir, prefix + "demo.zig").isFile()) return "demo.zig";
-        return null;
-    }
 
     /** config.json 里声明的插件模块名（自动成为 app 的依赖）。 */
     private static String[] extraNames(JSONObject cfg) {

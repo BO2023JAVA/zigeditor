@@ -210,9 +210,10 @@ public class TerminalActivity extends ThemedActivity {
 
     /**
      * 内置资源首次释放到 files/microui：
-     *   template.apk / template-console.apk  两种项目各自的运行时模板 APK
-     *   projects/microui-template            GUI 框架源码（终端里的内置示例）
+     *   template.apk / template-console.apk / template-view.apk  各项目类型的运行时模板 APK
      *   projects/console-template            纯终端示例源码
+     *   projects/view-template               应用示例源码
+     *   projects/game-template               游戏示例源码
      * 已存在则跳过；用户删了文件时重进终端会自动补回。
      */
     private void ensureBundled() {
@@ -222,16 +223,13 @@ public class TerminalActivity extends ThemedActivity {
                 File projects = new File(root, "projects");
                 releaseAsset("bundled/template.apk", new File(root, "template.apk"));
                 releaseAsset("bundled/template-console.apk", new File(root, "template-console.apk"));
-                releaseDir("bundled/template-gui",
-                        new File(projects, "microui-template"), "core/font.ttf");
-                // 清理旧版入口/字体文件名（demo.zig → entry.zig，font_simhei.ttf → font.ttf）
-                File sample = new File(projects, "microui-template");
-                for (String legacy : new String[]{"core/demo.zig", "core/font_simhei.ttf"}) {
-                    File f = new File(sample, legacy);
-                    if (f.isFile()) f.delete();
-                }
+                releaseAsset("bundled/template-view.apk", new File(root, "template-view.apk"));
                 releaseDir("bundled/template-console",
                         new File(projects, "console-template"), "core/entry.zig");
+                releaseDir("bundled/template-view",
+                        new File(projects, "view-template"), "core/entry.zig");
+                releaseDir("bundled/template-game",
+                        new File(projects, "game-template"), "core/entry.zig");
                 File consoleSample = new File(projects, "console-template");
                 File legacyMain = new File(consoleSample, "core/main.zig");
                 if (legacyMain.isFile()) legacyMain.delete();
@@ -252,12 +250,39 @@ public class TerminalActivity extends ThemedActivity {
     private void releaseAsset(String asset, File dst) throws IOException {
         if (dst.isFile()) {
             long packed = assetSize(asset);
-            if (packed <= 0 || packed == dst.length()) return;
+            if (packed <= 0) return;
+            // 体积相同 ≠ 内容相同：模板 APK 两次构建的字节数可能恰好一样，
+            // 只比体积会漏掉更新（表现为新打包的 App 仍用旧模板）。
+            if (packed == dst.length() && sameContent(asset, dst)) return;
             log("[内置] 更新 → " + dst);
         } else {
             log("[内置] 释放 → " + dst);
         }
         copyAsset(asset, dst);
+    }
+
+    /** 比较内置资源与已释放文件的内容哈希。 */
+    private boolean sameContent(String asset, File dst) {
+        try {
+            return java.util.Arrays.equals(
+                    digest(getAssets().open(asset)),
+                    digest(new java.io.FileInputStream(dst)));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** 流式计算 SHA-256。 */
+    private static byte[] digest(java.io.InputStream in) throws Exception {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            return md.digest();
+        } finally {
+            in.close();
+        }
     }
 
     /** 内置资源体积，读不到返回 -1。 */
@@ -536,18 +561,27 @@ public class TerminalActivity extends ThemedActivity {
         if (emulatorReady) session.write(text);
     }
 
-    /** 复用的会话是否空闲：最后一行是提示符才认为上一条命令已经结束。 */
+    /**
+     * 复用的会话是否空闲：屏幕最后一段文本以提示符结尾，才认为上一条命令已经结束。
+     * 不能要求整行以 root@ubuntu: 开头：程序输出不带换行时提示符会紧跟在同一行
+     * （如 "abcroot@ubuntu:~/projects/x# "），路径太长时提示符还会折到下一行。
+     */
     private boolean isShellIdle() {
         if (session == null || !session.isRunning() || session.getEmulator() == null) return false;
         String text = session.getEmulator().getScreen().getTranscriptText();
         if (text == null) return false;
         String[] lines = text.split("\n");
+        String last = "", prev = "";
         for (int i = lines.length - 1; i >= 0; i--) {
             String line = lines[i].trim();
             if (line.isEmpty()) continue;
-            return line.matches("root@ubuntu:.*[#$]") || line.matches("host:~\\$");
+            if (last.isEmpty()) last = line;
+            else { prev = line; break; }
         }
-        return false;
+        if (last.isEmpty()) return false;
+        if (last.matches(".*(root@ubuntu:.*[#$]|host:~\\$)")) return true;
+        // 提示符折行：上一行是 "root@ubuntu:...路径"，最后一行只剩路径尾部和 "#"
+        return last.matches(".*[#$]") && prev.contains("root@ubuntu:");
     }
 
     private void showKeyboard() {
@@ -717,10 +751,10 @@ public class TerminalActivity extends ThemedActivity {
         runBuild(dir);
     }
 
-    /** 按项目配方编译（projectDir 为 null 时用内置 GUI 示例）→ 重打包 → 安装。 */
+    /** 按项目配方编译（projectDir 为 null 时用内置游戏示例）→ 重打包 → 安装。 */
     private void runBuild(File projectDir) {
         File root = new File(getFilesDir(), "microui");
-        final File src = projectDir != null ? projectDir : new File(new File(root, "projects"), "microui-template");
+        final File src = projectDir != null ? projectDir : new File(new File(root, "projects"), "game-template");
         final File out = new File(root, "out");
         final File sdl = new File(root, "sdl");
         // 编译前按项目 config.json 的 zigVersion 切换工具链，避免用错版本

@@ -22,3 +22,9 @@ android-console/build/
 android-console/app/build/
 android-console/.gradle/
 android-console/local.properties
+
+android-view/build/
+android-view/app/build/
+android-view/.gradle/
+android-view/local.properties
+android-view/app/src/main/jniLibs/
