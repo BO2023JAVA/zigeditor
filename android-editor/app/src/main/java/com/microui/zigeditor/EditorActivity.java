@@ -139,6 +139,19 @@ public class EditorActivity extends ThemedActivity implements DrawerRootLayout.L
         });
         findViewById(R.id.new_zig_file).setOnClickListener(v -> showNewMenu());
         findViewById(R.id.api_docs).setOnClickListener(v -> openDocs());
+        // 侧滑栏「圣」：应用内 WebView 打开 Zig 语言圣经在线教程
+        findViewById(R.id.open_course).setOnClickListener(v -> {
+            android.content.Intent i = new android.content.Intent(this,
+                    com.microui.zigeditor.terminal.WebViewActivity.class);
+            i.putExtra(com.microui.zigeditor.terminal.WebViewActivity.EXTRA_URL,
+                    "https://course.ziglang.cc/hello-world");
+            i.putExtra(com.microui.zigeditor.terminal.WebViewActivity.EXTRA_TITLE,
+                    "Zig 语言圣经");
+            // 记住最后浏览的页面和滚动位置，下次从原处继续看
+            i.putExtra(com.microui.zigeditor.terminal.WebViewActivity.EXTRA_RESUME_KEY,
+                    "zig-course");
+            startActivity(i);
+        });
         // 终端入口：进入本项目的终端（自动 cd 到项目目录，不自动编译）
         findViewById(R.id.open_terminal).setOnClickListener(v ->
                 openTerminal(false));
