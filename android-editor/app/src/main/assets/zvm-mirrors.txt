@@ -1,0 +1,5 @@
+# zvm 下载 Zig 的镜像列表，每行一个地址，空行和 # 开头的行会被忽略。
+# zvm 会随机打乱这些镜像；全部失败后会自动回退到 ziglang.org 官方源。
+# 修改后重新构建 APK 即可生效。
+https://zig.linus.dev/zig
+https://zig.vortan.dev/zig

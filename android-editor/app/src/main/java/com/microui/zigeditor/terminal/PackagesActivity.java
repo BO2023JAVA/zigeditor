@@ -7,6 +7,10 @@ import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -142,7 +146,16 @@ public class PackagesActivity extends ThemedActivity {
         PackageJobs.Job j = jobs.job(ProotRunner.zvmPackageId(this));
         if (j == null || j.phase != PackageJobs.Phase.DONE) return;
         autoZvmTerminal = false;
-        openTerminalWith("zvm i 0.16.0 && zvm use 0.16");
+        openTerminalWith(zvmMirrorPrefix() + "zvm i 0.16.0 && zvm use 0.16");
+    }
+
+    /**
+     * zvm 会随机打乱社区镜像，可能先撞上很慢的源。安装前换成 App 内置的本地镜像列表，
+     * 只保留实测快的镜像；官方源仍由 zvm 自动作为最后兜底。
+     */
+    private String zvmMirrorPrefix() {
+        String url = ZvmMirrorServer.url(this);
+        return url == null ? "" : "zvm mirrorlist " + url + " && ";
     }
 
     // ---------------------------------------------------------------- 配置与索引
@@ -589,20 +602,55 @@ public class PackagesActivity extends ThemedActivity {
                 .setView(sv)
                 .setNegativeButton("关闭", null)
                 .create();
+        final java.util.Set<String> installed = new java.util.HashSet<>(
+                ProotRunner.installedZigVersions(this));
+        int onSurface = ThemeSettings.color(this, R.attr.palette_on_surface);
         for (String v : ZVM_VERSIONS) {
+            final boolean isInstalled = installed.contains(v);
             TextView item = new TextView(this);
-            item.setText(v);
+            if (isInstalled) {
+                SpannableString label = new SpannableString(v + "  已安装");
+                label.setSpan(new ForegroundColorSpan(onSurface), 0, v.length(),
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                label.setSpan(new ForegroundColorSpan(accent), v.length(), label.length(),
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                label.setSpan(new RelativeSizeSpan(0.78f), v.length(), label.length(),
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                item.setText(label);
+            } else {
+                item.setText(v);
+            }
             item.setTextSize(16);
-            item.setTextColor(ThemeSettings.color(this, R.attr.palette_on_surface));
+            item.setTextColor(onSurface);
             item.setPadding(0, dp(14), 0, dp(14));
             item.setOnClickListener(x -> {
                 dialog.dismiss();
-                openTerminalWith("zvm i " + v + " && zvm use " + v);
+                if (!isInstalled) {
+                    openTerminalWith(zvmMirrorPrefix() + "zvm i " + v + " && zvm use " + v);
+                    return;
+                }
+                new AlertDialog.Builder(this)
+                        .setTitle("Zig " + v)
+                        .setItems(new String[]{"使用", "卸载"}, (d2, which) -> {
+                            if (which == 0) openTerminalWith("zvm use " + v);
+                            else confirmUninstallZig(v);
+                        })
+                        .show();
             });
             box.addView(item);
         }
         dialog.show();
         loadMilestone(mTitle, bar);
+    }
+
+    /** 卸载已安装的 Zig 版本（zvm uninstall），只删该版本，其他版本与项目不受影响。 */
+    private void confirmUninstallZig(String v) {
+        new AlertDialog.Builder(this)
+                .setTitle("卸载 Zig " + v)
+                .setMessage("删除 ~/.zvm/" + v + "？\n其他版本和已创建的项目不受影响。")
+                .setPositiveButton("卸载", (d, w) -> openTerminalWith("zvm uninstall " + v))
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void openMilestone() {

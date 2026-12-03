@@ -41,6 +41,18 @@
                 android:scaleType="centerInside"
                 android:src="@drawable/ic_help"
                 android:tint="#FFFFFF" />
+
+            <ImageButton
+                android:id="@+id/terminal_settings"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_marginStart="4dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="终端设置"
+                android:padding="5dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_settings"
+                android:tint="#FFFFFF" />
         </LinearLayout>
 
         <TextView
@@ -68,84 +80,12 @@
         android:focusable="true"
         android:focusableInTouchMode="true" />
 
-    <!-- 终端辅助键栏：Tab、方向键、Ctrl（对准输入行做编辑/历史翻找），最右是包管理 -->
-    <HorizontalScrollView
+    <!-- 终端辅助键栏：两行、每行 7 键，内容按设置里的功能键表动态生成 -->
+    <LinearLayout
+        android:id="@+id/terminal_keybar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="#000000"
-        android:scrollbars="none">
-
-        <LinearLayout
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal">
-
-            <Button
-                android:id="@+id/btn_tab"
-                style="?android:attr/borderlessButtonStyle"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:minWidth="48dp"
-                android:text="Tab"
-                android:textAllCaps="false"
-                android:textColor="#FFFFFF" />
-
-            <Button
-                android:id="@+id/btn_up"
-                style="?android:attr/borderlessButtonStyle"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:minWidth="48dp"
-                android:text="↑"
-                android:textColor="#FFFFFF" />
-
-            <Button
-                android:id="@+id/btn_down"
-                style="?android:attr/borderlessButtonStyle"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:minWidth="48dp"
-                android:text="↓"
-                android:textColor="#FFFFFF" />
-
-            <Button
-                android:id="@+id/btn_left"
-                style="?android:attr/borderlessButtonStyle"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:minWidth="48dp"
-                android:text="←"
-                android:textColor="#FFFFFF" />
-
-            <Button
-                android:id="@+id/btn_right"
-                style="?android:attr/borderlessButtonStyle"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:minWidth="48dp"
-                android:text="→"
-                android:textColor="#FFFFFF" />
-
-            <Button
-                android:id="@+id/btn_ctrl"
-                style="?android:attr/borderlessButtonStyle"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:minWidth="56dp"
-                android:text="Ctrl"
-                android:textAllCaps="false"
-                android:textColor="#FFFFFF" />
-
-            <Button
-                android:id="@+id/btn_pkgs"
-                style="?android:attr/borderlessButtonStyle"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:minWidth="72dp"
-                android:text="包管理"
-                android:textAllCaps="false"
-                android:textColor="#FFFFFF" />
-        </LinearLayout>
-    </HorizontalScrollView>
+        android:orientation="vertical" />
 
 </LinearLayout>

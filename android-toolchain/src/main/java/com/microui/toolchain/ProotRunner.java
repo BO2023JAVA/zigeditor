@@ -2,6 +2,7 @@ package com.microui.toolchain;
 
 import android.content.Context;
 import android.os.Build;
+import android.os.Environment;
 
 import java.io.File;
 import java.io.IOException;
@@ -269,10 +270,11 @@ public final class ProotRunner {
                                           int columns, int rows) throws IOException {
         File zigProjects = new File(c.getFilesDir(), "zig");
         zigProjects.mkdirs();
-        // proot 的绑定目标必须已存在，否则静默忽略：先在 rootfs 里建好 ~/projects 挂载点
+        // proot 的绑定目标必须已存在，否则静默忽略：先在 rootfs 里建好 ~/projects、~/storage 挂载点
         File rootHome = new File(rootfs(c), "root");
         rootHome.mkdirs();
         new File(rootHome, "projects").mkdirs();
+        new File(rootHome, "storage").mkdirs();
         // Ubuntu 的 /etc/bash.bashrc 会用 $(groups) 判断 sudo 权限，而 Android 的补充组 ID
         // 在 Ubuntu 里没有对应名字，每开一次终端都会刷 "groups: cannot find name for group ID ..."。
         // .hushlogin 会让那段检查直接跳过（没有 sudo，提示本来也用不上）。
@@ -287,6 +289,11 @@ public final class ProotRunner {
         List<String> binds = new ArrayList<>();
         // 项目放在 ~/projects 下（~ 即 /root），与桌面 Linux 的习惯一致
         binds.add(zigProjects.getAbsolutePath() + ":/root/projects");
+        // 手机公共存储（/storage/emulated/0）映射到 ~/storage：在终端里直接读写 Download、图片等外部文件
+        File shared = Environment.getExternalStorageDirectory();
+        if (shared != null && shared.isDirectory()) {
+            binds.add(shared.getAbsolutePath() + ":/root/storage");
+        }
         java.util.Map<String, String> env = new java.util.HashMap<>();
         env.put("PS1", PROMPT_PS1);
         // 与 Termux 一致的 ls 配色：目录蓝紫、可执行绿色。

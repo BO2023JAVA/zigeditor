@@ -12,9 +12,16 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Looper;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.SeekBar;
+import android.widget.Spinner;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -83,8 +90,15 @@ public class TerminalActivity extends ThemedActivity {
     /** 正在执行 zvm i（下载/解压 Zig），返回时提示不要中断。 */
     private boolean zvmInstalling;
     /** 终端字号（sp），两指缩放在 10–32 之间调整。 */
-    private float fontSizeSp = 16f;
+    private float fontSizeSp = 12f;
     private Button ctrlKey;
+    private String ctrlLabel = "CTRL";
+    private Button altKey;
+    private String altLabel = "ALT";
+    /** Ctrl / Alt 修饰键是否已按下（下一次输入生效后自动复位）。 */
+    private boolean altArmed;
+    /** 底部功能键容器：按设置里的键位表动态生成按钮。 */
+    private LinearLayout keyBar;
     private BroadcastReceiver installReceiver;
     /** 最近一次打包出的 APK，签名冲突时用它重装。 */
     private volatile File lastSignedApk;
@@ -113,7 +127,9 @@ public class TerminalActivity extends ThemedActivity {
 
         screen = findViewById(com.microui.zigeditor.R.id.terminal_screen);
         env = findViewById(com.microui.zigeditor.R.id.terminal_env);
-        // 默认 16sp，可两指缩放调整（10–32sp）
+        keyBar = findViewById(com.microui.zigeditor.R.id.terminal_keybar);
+        // 字号读取上次设置（默认 12sp），设置页和两指缩放都会写回（10–32sp）
+        fontSizeSp = TerminalKeys.fontSp(this);
         applyFontSize();
         screen.setTerminalViewClient(viewClient);
         applyTerminalColors();
@@ -153,9 +169,8 @@ public class TerminalActivity extends ThemedActivity {
             }
         }
 
-        findViewById(com.microui.zigeditor.R.id.btn_pkgs).setOnClickListener(v ->
-                startActivity(new Intent(this, PackagesActivity.class)));
         findViewById(com.microui.zigeditor.R.id.terminal_env_help).setOnClickListener(v -> showEnvDetails());
+        findViewById(com.microui.zigeditor.R.id.terminal_settings).setOnClickListener(v -> showTerminalSettings());
         setupKeyBar();
 
         ensureBundled();
@@ -204,9 +219,12 @@ public class TerminalActivity extends ThemedActivity {
         if (zvmInstalling && session != null && session.isRunning() && !isShellIdle()) {
             new AlertDialog.Builder(this)
                     .setTitle("Zig 正在安装")
-                    .setMessage("下载/解压还没完成。返回后安装会在后台继续，但建议等它完成再离开。")
+                    .setMessage("正在下载/解压，退出会中断安装。\n请等看到 “Successfully installed Zig!” 后再退出。")
                     .setPositiveButton("继续等待", null)
-                    .setNegativeButton("仍然返回", (d, w) -> finish())
+                    .setNegativeButton("退出并中断", (d, w) -> {
+                        if (session != null) session.finishIfRunning();
+                        finish();
+                    })
                     .show();
             return;
         }
@@ -525,6 +543,7 @@ public class TerminalActivity extends ThemedActivity {
     /** 两指缩放时按档调整字号：放大一档 / 缩小一档，返回值复位累计缩放。 */
     private void changeFontSize(boolean bigger) {
         fontSizeSp = Math.max(10f, Math.min(32f, fontSizeSp + (bigger ? 1f : -1f)));
+        TerminalKeys.setFontSp(this, fontSizeSp);
         applyFontSize();
     }
 
@@ -566,32 +585,353 @@ public class TerminalActivity extends ThemedActivity {
 
     // ------------------------------------------------------------- 辅助键栏
 
+    /** 按设置里的键位表生成底部按钮：两行、每行 7 键（超过 14 个自动加行）。 */
     private void setupKeyBar() {
-        Button tab = findViewById(com.microui.zigeditor.R.id.btn_tab);
-        Button up = findViewById(com.microui.zigeditor.R.id.btn_up);
-        Button down = findViewById(com.microui.zigeditor.R.id.btn_down);
-        Button left = findViewById(com.microui.zigeditor.R.id.btn_left);
-        Button right = findViewById(com.microui.zigeditor.R.id.btn_right);
-        ctrlKey = findViewById(com.microui.zigeditor.R.id.btn_ctrl);
+        if (keyBar == null) return;
+        keyBar.removeAllViews();
+        ctrlKey = null;
+        altKey = null;
+        final int columns = 7;
+        LinearLayout row = null;
+        int i = 0;
+        for (TerminalKeys.Key k : TerminalKeys.load(this)) {
+            if (i % columns == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                keyBar.addView(row, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT));
+            }
+            i++;
+            Button b = new Button(this, null, android.R.attr.borderlessButtonStyle);
+            b.setAllCaps(false);
+            b.setText(k.label);
+            b.setTextSize(13);
+            b.setSingleLine(true);
+            b.setTextColor(Color.WHITE);
+            b.setMinWidth(0);
+            b.setMinimumWidth(0);
+            b.setMinHeight(dp(38));
+            b.setPadding(dp(2), 0, dp(2), 0);
+            b.setOnClickListener(v -> onKeyPressed(k));
+            // 长按任意功能键也能直接进设置，方便随手改
+            b.setOnLongClickListener(v -> {
+                showTerminalSettings();
+                return true;
+            });
+            if (k.type == TerminalKeys.TYPE_SPECIAL) {
+                if (TerminalKeys.SPECIAL_CTRL.equals(k.value)) {
+                    ctrlKey = b;
+                    ctrlLabel = k.label;
+                } else if (TerminalKeys.SPECIAL_ALT.equals(k.value)) {
+                    altKey = b;
+                    altLabel = k.label;
+                }
+            }
+            row.addView(b, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        updateCtrlKey();
+        updateAltKey();
+    }
 
-        tab.setOnClickListener(v -> sendInput("\t"));
-        up.setOnClickListener(v -> sendInput("\033[A"));
-        down.setOnClickListener(v -> sendInput("\033[B"));
-        left.setOnClickListener(v -> sendInput("\033[D"));
-        right.setOnClickListener(v -> sendInput("\033[C"));
-        ctrlKey.setOnClickListener(v -> {
-            ctrlArmed = !ctrlArmed;
-            updateCtrlKey();
-            screen.requestFocus();
-            showKeyboard();
-        });
+    /** 点击功能键：命令文本直接写进 PTY，特殊键按各自含义处理。 */
+    private void onKeyPressed(TerminalKeys.Key k) {
+        if (k.type == TerminalKeys.TYPE_CMD) {
+            sendInput(k.value + (k.enter ? "\r" : ""));
+            return;
+        }
+        switch (k.value) {
+            case TerminalKeys.SPECIAL_ESC: sendInput("\033"); break;
+            case TerminalKeys.SPECIAL_TAB: sendInput("\t"); break;
+            case TerminalKeys.SPECIAL_HOME: sendInput("\033[H"); break;
+            case TerminalKeys.SPECIAL_END: sendInput("\033[F"); break;
+            case TerminalKeys.SPECIAL_PGUP: sendInput("\033[5~"); break;
+            case TerminalKeys.SPECIAL_PGDN: sendInput("\033[6~"); break;
+            case TerminalKeys.SPECIAL_UP: sendInput("\033[A"); break;
+            case TerminalKeys.SPECIAL_DOWN: sendInput("\033[B"); break;
+            case TerminalKeys.SPECIAL_LEFT: sendInput("\033[D"); break;
+            case TerminalKeys.SPECIAL_RIGHT: sendInput("\033[C"); break;
+            case TerminalKeys.SPECIAL_CTRL:
+                ctrlArmed = !ctrlArmed;
+                updateCtrlKey();
+                screen.requestFocus();
+                showKeyboard();
+                break;
+            case TerminalKeys.SPECIAL_ALT:
+                altArmed = !altArmed;
+                updateAltKey();
+                screen.requestFocus();
+                showKeyboard();
+                break;
+            case TerminalKeys.SPECIAL_PACKAGES:
+                startActivity(new Intent(this, PackagesActivity.class));
+                break;
+            default:
+                break;
+        }
     }
 
     private void updateCtrlKey() {
         if (ctrlKey == null) return;
-        ctrlKey.setText(ctrlArmed ? "Ctrl•" : "Ctrl");
+        ctrlKey.setText(ctrlArmed ? ctrlLabel + "•" : ctrlLabel);
         // 快捷键栏是黑底，普通态白色，按下 Ctrl 后用琥珀色提示
         ctrlKey.setTextColor(ctrlArmed ? 0xFFFFD54F : Color.WHITE);
+    }
+
+    private void updateAltKey() {
+        if (altKey == null) return;
+        altKey.setText(altArmed ? altLabel + "•" : altLabel);
+        altKey.setTextColor(altArmed ? 0xFFFFD54F : Color.WHITE);
+    }
+
+    // ------------------------------------------------------------- 终端设置
+
+    /** 设置弹窗：字号 + 底部功能键（增删改，全部存本地）。 */
+    private void showTerminalSettings() {
+        final List<TerminalKeys.Key> keys = TerminalKeys.load(this);
+        final int onSurface = com.microui.zigeditor.ThemeSettings.color(this,
+                com.microui.zigeditor.R.attr.palette_on_surface);
+        final int onVariant = com.microui.zigeditor.ThemeSettings.color(this,
+                com.microui.zigeditor.R.attr.palette_on_surface_variant);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(20), dp(8), dp(20), dp(8));
+
+        TextView fontLabel = new TextView(this);
+        fontLabel.setText("字体大小：" + Math.round(fontSizeSp) + " sp");
+        fontLabel.setTextSize(15);
+        fontLabel.setTextColor(onSurface);
+        root.addView(fontLabel);
+
+        SeekBar seek = new SeekBar(this);
+        seek.setMax(22);            // 10–32sp
+        seek.setProgress(Math.round(fontSizeSp) - 10);
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                fontSizeSp = 10 + progress;
+                applyFontSize();
+                TerminalKeys.setFontSp(TerminalActivity.this, fontSizeSp);
+                fontLabel.setText("字体大小：" + Math.round(fontSizeSp) + " sp");
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) { }
+            @Override public void onStopTrackingTouch(SeekBar bar) { }
+        });
+        root.addView(seek);
+
+        TextView keyTitle = new TextView(this);
+        keyTitle.setText("底部功能键（点一行编辑）");
+        keyTitle.setTextSize(15);
+        keyTitle.setTextColor(onSurface);
+        keyTitle.setPadding(0, dp(12), 0, dp(4));
+        root.addView(keyTitle);
+
+        final LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        root.addView(list);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        Button add = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        add.setAllCaps(false);
+        add.setText("＋ 添加功能键");
+        add.setTextColor(com.microui.zigeditor.ThemeSettings.color(this,
+                com.microui.zigeditor.R.attr.palette_primary));
+        add.setOnClickListener(v -> showKeyEditor(keys, -1, list, onSurface, onVariant));
+        actions.addView(add);
+
+        Button reset = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        reset.setAllCaps(false);
+        reset.setText("恢复默认");
+        reset.setTextColor(onVariant);
+        reset.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setMessage("把底部功能键恢复成默认的两行键位（ESC/Run//…）？")
+                .setPositiveButton("恢复", (d, w) -> {
+                    keys.clear();
+                    keys.addAll(TerminalKeys.defaults());
+                    TerminalKeys.save(this, keys);
+                    setupKeyBar();
+                    fillKeyRows(list, keys, onSurface, onVariant);
+                })
+                .setNegativeButton("取消", null)
+                .show());
+        actions.addView(reset);
+        root.addView(actions);
+
+        fillKeyRows(list, keys, onSurface, onVariant);
+
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(root);
+        new AlertDialog.Builder(this).setTitle("终端设置").setView(sv)
+                .setNegativeButton("关闭", null).show();
+    }
+
+    /** 刷新设置页里的功能键列表：左侧文字 + 说明，右侧编辑 / 删除。 */
+    private void fillKeyRows(final LinearLayout list, final List<TerminalKeys.Key> keys,
+                             final int onSurface, final int onVariant) {
+        list.removeAllViews();
+        for (int i = 0; i < keys.size(); i++) {
+            final int index = i;
+            TerminalKeys.Key k = keys.get(i);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(4), 0, dp(4));
+
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.setLayoutParams(new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            TextView name = new TextView(this);
+            name.setText(k.label);
+            name.setTextSize(16);
+            name.setTextColor(onSurface);
+            TextView desc = new TextView(this);
+            desc.setText(TerminalKeys.describe(k));
+            desc.setTextSize(12);
+            desc.setTextColor(onVariant);
+            texts.addView(name);
+            texts.addView(desc);
+            row.addView(texts);
+
+            Button edit = new Button(this, null, android.R.attr.borderlessButtonStyle);
+            edit.setAllCaps(false);
+            edit.setText("编辑");
+            edit.setTextSize(13);
+            edit.setTextColor(onVariant);
+            edit.setOnClickListener(v -> showKeyEditor(keys, index, list, onSurface, onVariant));
+            row.addView(edit);
+
+            Button del = new Button(this, null, android.R.attr.borderlessButtonStyle);
+            del.setAllCaps(false);
+            del.setText("删除");
+            del.setTextSize(13);
+            del.setTextColor(onVariant);
+            del.setOnClickListener(v -> {
+                keys.remove(index);
+                TerminalKeys.save(this, keys);
+                setupKeyBar();
+                fillKeyRows(list, keys, onSurface, onVariant);
+            });
+            row.addView(del);
+            list.addView(row);
+        }
+    }
+
+    /** 编辑 / 新增一个功能键：文字、类型（命令或特殊键）、内容。 */
+    private void showKeyEditor(final List<TerminalKeys.Key> keys, final int index,
+                               final LinearLayout list, final int onSurface, final int onVariant) {
+        final boolean isNew = index < 0;
+        TerminalKeys.Key cur = isNew
+                ? TerminalKeys.Key.cmd("Run", "zig build run", true) : keys.get(index);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), dp(4));
+
+        final EditText label = new EditText(this);
+        label.setHint("按钮文字，如 Run");
+        label.setText(cur.label);
+        box.addView(label);
+
+        final Spinner type = new Spinner(this);
+        type.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
+                new String[]{"执行命令", "特殊键"}));
+        type.setSelection(cur.type == TerminalKeys.TYPE_SPECIAL ? 1 : 0);
+        box.addView(type);
+
+        final EditText command = new EditText(this);
+        command.setHint("命令，如 zig build run");
+        command.setText(cur.type == TerminalKeys.TYPE_CMD ? cur.value : "");
+        box.addView(command);
+
+        final CheckBox enter = new CheckBox(this);
+        enter.setText("执行后按回车");
+        enter.setChecked(cur.enter);
+        box.addView(enter);
+
+        final String[] specialValues = {
+                TerminalKeys.SPECIAL_ESC, TerminalKeys.SPECIAL_TAB, TerminalKeys.SPECIAL_CTRL,
+                TerminalKeys.SPECIAL_ALT, TerminalKeys.SPECIAL_HOME, TerminalKeys.SPECIAL_END,
+                TerminalKeys.SPECIAL_PGUP, TerminalKeys.SPECIAL_PGDN, TerminalKeys.SPECIAL_UP,
+                TerminalKeys.SPECIAL_DOWN, TerminalKeys.SPECIAL_LEFT, TerminalKeys.SPECIAL_RIGHT,
+                TerminalKeys.SPECIAL_PACKAGES};
+        final Spinner special = new Spinner(this);
+        special.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
+                new String[]{"ESC", "TAB", "CTRL", "ALT", "HOME", "END", "PGUP", "PGDN",
+                        "↑", "↓", "←", "→", "包管理"}));
+        special.setSelection(specialIndex(cur.value));
+        box.addView(special);
+
+        final Runnable sync = () -> {
+            boolean cmd = type.getSelectedItemPosition() == 0;
+            command.setVisibility(cmd ? android.view.View.VISIBLE : android.view.View.GONE);
+            enter.setVisibility(cmd ? android.view.View.VISIBLE : android.view.View.GONE);
+            special.setVisibility(cmd ? android.view.View.GONE : android.view.View.VISIBLE);
+        };
+        type.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent,
+                                                 android.view.View view, int position, long id) {
+                sync.run();
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
+        });
+        sync.run();
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle(isNew ? "添加功能键" : "编辑功能键")
+                .setView(wrapScroll(box))
+                .setPositiveButton("保存", (d, w) -> {
+                    boolean cmd = type.getSelectedItemPosition() == 0;
+                    String value = cmd ? command.getText().toString().trim()
+                            : specialValues[special.getSelectedItemPosition()];
+                    String text = label.getText().toString().trim();
+                    if (text.isEmpty()) text = cmd ? value : "键";
+                    TerminalKeys.Key k = new TerminalKeys.Key(text,
+                            cmd ? TerminalKeys.TYPE_CMD : TerminalKeys.TYPE_SPECIAL, value,
+                            enter.isChecked());
+                    if (isNew) keys.add(k);
+                    else keys.set(index, k);
+                    TerminalKeys.save(this, keys);
+                    setupKeyBar();
+                    fillKeyRows(list, keys, onSurface, onVariant);
+                })
+                .setNegativeButton("取消", null);
+        if (!isNew) {
+            builder.setNeutralButton("删除", (d, w) -> {
+                keys.remove(index);
+                TerminalKeys.save(this, keys);
+                setupKeyBar();
+                fillKeyRows(list, keys, onSurface, onVariant);
+            });
+        }
+        builder.show();
+    }
+
+    private static int specialIndex(String value) {
+        switch (value) {
+            case TerminalKeys.SPECIAL_ESC: return 0;
+            case TerminalKeys.SPECIAL_TAB: return 1;
+            case TerminalKeys.SPECIAL_CTRL: return 2;
+            case TerminalKeys.SPECIAL_ALT: return 3;
+            case TerminalKeys.SPECIAL_HOME: return 4;
+            case TerminalKeys.SPECIAL_END: return 5;
+            case TerminalKeys.SPECIAL_PGUP: return 6;
+            case TerminalKeys.SPECIAL_PGDN: return 7;
+            case TerminalKeys.SPECIAL_UP: return 8;
+            case TerminalKeys.SPECIAL_DOWN: return 9;
+            case TerminalKeys.SPECIAL_LEFT: return 10;
+            case TerminalKeys.SPECIAL_RIGHT: return 11;
+            case TerminalKeys.SPECIAL_PACKAGES: return 12;
+            default: return 0;
+        }
+    }
+
+    private android.widget.ScrollView wrapScroll(android.view.View content) {
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(content);
+        return sv;
     }
 
     private void sendInput(String text) {
@@ -701,7 +1041,7 @@ public class TerminalActivity extends ThemedActivity {
         @Override public boolean onKeyUp(int keyCode, android.view.KeyEvent e) { return false; }
         @Override public boolean onLongPress(MotionEvent event) { return false; }
         @Override public boolean readControlKey() { return ctrlArmed; }
-        @Override public boolean readAltKey() { return false; }
+        @Override public boolean readAltKey() { return altArmed; }
         @Override public boolean readShiftKey() { return false; }
         @Override public boolean readFnKey() { return false; }
 
@@ -709,6 +1049,15 @@ public class TerminalActivity extends ThemedActivity {
             if (ctrlArmed) {
                 ctrlArmed = false;
                 updateCtrlKey();
+            }
+            // 软键盘输入不走 KeyEvent，这里自己补 Alt 的 ESC 前缀
+            if (altArmed) {
+                altArmed = false;
+                updateAltKey();
+                if (current != null && codePoint > 0) {
+                    current.write("\033" + new String(Character.toChars(codePoint)));
+                    return true;
+                }
             }
             return false;
         }
