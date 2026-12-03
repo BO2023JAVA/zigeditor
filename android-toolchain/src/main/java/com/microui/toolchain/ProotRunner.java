@@ -30,8 +30,9 @@ public final class ProotRunner {
     public static final String ROOTFS_ID = Pkg.DEP_UBUNTU;
     /** x86_64（雷电等模拟器）用的 rootfs 包 id，与 arm64 分目录存放，互不覆盖。 */
     public static final String ROOTFS_ID_X64 = "ubuntu-runtime-x64";
-    /** 旧版默认 zig 包 id（0.17.0），仅作未设置标记时的兼容回退。 */
-    public static final String ZIG_ID = "zig-toolchain";
+    /** 核心 zvm 包 id（按 ABI 各一份）。 */
+    public static final String ZVM_ID = "zvm";
+    public static final String ZVM_ID_X64 = "zvm-x64";
 
     /**
      * 提示符：柔和的蓝灰色（xterm 256 色 110），和纯白的命令输出区分开，
@@ -63,46 +64,42 @@ public final class ProotRunner {
     public static File prootExe(Context c) { return new File(nativeDir(c), "libproot.so"); }
     public static File prootLoader(Context c) { return new File(nativeDir(c), "libproot-loader.so"); }
 
+    /** Ubuntu rootfs 目录（标准包为 bundle/，兼容旧版直接解包目录）。 */
     public static File rootfs(Context c) {
-        return new File(new File(microuiRoot(c), "pkgs"), isX86(c) ? ROOTFS_ID_X64 : ROOTFS_ID);
+        File dir = new File(new File(microuiRoot(c), "pkgs"), isX86(c) ? ROOTFS_ID_X64 : ROOTFS_ID);
+        File bundle = new File(dir, PackageManager.BUNDLE);
+        return new File(bundle, "usr").isDirectory() ? bundle : dir;
     }
 
-    /** 当前生效的 zig 目录：版本标记优先，其次旧版 zig-toolchain，再扫任何已装的 zig-* 包。 */
-    public static File zigDist(Context c) {        File pkgs = new File(microuiRoot(c), "pkgs");
-        String cur = zigCurrentId(c);
-        if (!cur.isEmpty()) return new File(pkgs, cur);
-        File legacy = new File(pkgs, ZIG_ID);
-        if (!isX86(c) && new File(legacy, "zig").isFile()) return legacy;
-        File[] all = pkgs.listFiles();
-        if (all != null) {
-            Arrays.sort(all, Comparator.comparing(File::getName));
-            for (File d : all) {
-                String id = d.getName();
-                if (isZigPackageId(id) && zigIdForAbi(c, id) && new File(d, "zig").isFile()) return d;
-            }
-        }
-        return legacy; // 未安装时保持原路径，供 ready() 报错定位
+    public static String zvmPackageId(Context c) {
+        return isX86(c) ? ZVM_ID_X64 : ZVM_ID;
     }
 
-    /** 包 id 是否属于当前设备 ABI：x86 设备用带 "-x64" 后缀的条目，arm64 用其余条目。 */
-    private static boolean zigIdForAbi(Context c, String id) {
-        return isX86(c) == id.endsWith("-x64");
+    /** zvm 包内容目录（标准包 bundle/，兼容旧版）。 */
+    public static File zvmDist(Context c) {
+        File dir = new File(new File(microuiRoot(c), "pkgs"), zvmPackageId(c));
+        File bundle = new File(dir, PackageManager.BUNDLE);
+        return new File(bundle, "zvm").isFile() ? bundle : dir;
+    }
+
+    public static File zvmExe(Context c) {
+        return new File(zvmDist(c), "zvm");
+    }
+
+    /** zvm 的家目录（rootfs 内 /root/.zvm，持久化在 rootfs 里）。 */
+    public static File zvmHome(Context c) {
+        return new File(new File(rootfs(c), "root"), ".zvm");
     }
 
     /** 供包管理 UI 过滤：索引里同时存在 arm64/x64 条目时，只显示本机可用的那个。 */
-    public static boolean isZigIdForThisDevice(Context c, String id) {
-        return zigIdForAbi(c, id);
-    }
-
-    /** 可切换版本的 zig 包 id 约定：zig-toolchain 或 zig-<版本号>。 */
-    public static boolean isZigPackageId(String id) {
-        return id != null && (id.equals(ZIG_ID) || id.startsWith("zig-"));
+    public static boolean isPackageForThisDevice(Context c, String id) {
+        return isX86(c) == id.endsWith("-x64");
     }
 
     /**
-     * 除 Ubuntu 运行时和 Zig 之外的用户包。
-     * 安装后统一挂到容器内 /pkgs/&lt;id&gt;，含 bin/ 的包还会自动加进 PATH，
-     * 这样自定义包解压后就能直接在终端和编译命令里使用。
+     * 除核心包（Ubuntu / zvm）之外的用户包。
+     * 安装后统一挂到容器内 /pkgs/&lt;id&gt;（bundle 内容）：有 bin/ 就把 bin/ 加进 PATH，
+     * 没有 bin/ 就把包根目录加进 PATH。
      */
     public static List<File> customPackages(Context c) {
         List<File> out = new ArrayList<>();
@@ -113,112 +110,121 @@ public final class ProotRunner {
             String id = d.getName();
             if (!d.isDirectory() || id.startsWith(".")) continue; // 跳过临时/回收目录
             if (id.equals(ROOTFS_ID) || id.equals(ROOTFS_ID_X64)) continue;
-            if (isZigPackageId(id)) continue;
-            out.add(d);
+            if (id.equals(ZVM_ID) || id.equals(ZVM_ID_X64)) continue;
+            if (id.startsWith("zig-")) continue; // 旧版自管 Zig，已由 zvm 取代
+            out.add(d); // 包目录；挂载时再取 bundle/
         }
         return out;
     }
 
-    /** 当前启用的 zig 版本标记（state/zig-current 存放包 id）；无效或未设置返回 ""。 */
-    public static String zigCurrentId(Context c) {
-        File f = new File(new File(microuiRoot(c), "state"), "zig-current");
+    /** 当前启用的 zig 版本（zvm 的 ~/.zvm/bin 符号链接指向的版本目录名）；未知返回 ""。 */
+    public static String zigCurrentVersion(Context c) {
+        File bin = new File(zvmHome(c), "bin");
         try {
-            if (f.isFile()) {
-                String id = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).trim();
-                if (isZigPackageId(id)
-                        && zigIdForAbi(c, id)
-                        && new File(new File(new File(microuiRoot(c), "pkgs"), id), "zig").isFile())
-                    return id;
-            }
-        } catch (IOException ignored) { }
+            java.nio.file.Path target = Files.readSymbolicLink(bin.toPath());
+            String name = target.getFileName() == null ? "" : target.getFileName().toString();
+            if (name.matches("\\d+(\\.\\d+)+")) return name;
+        } catch (Exception ignored) { }
         return "";
+    }
+
+    public static String zigCurrentId(Context c) {
+        String v = zigCurrentVersion(c);
+        return v.isEmpty() ? "" : "zig-" + v;
     }
 
     /** 原生项目仅允许 Zig 0.16：0.17.x 在部分 ARM 手机执行 zig init 会崩溃。 */
     public static boolean isZig016(Context c) {
-        return zigCurrentId(c).startsWith("zig-0.16");
+        return zigCurrentVersion(c).startsWith("0.16");
     }
 
-    /** 已安装的 zig 版本号列表（不含 ABI 后缀，新的在前），供新建项目选择。 */
+    /** zvm 已安装的 zig 版本（~/.zvm/&lt;version&gt;/zig），新的在前。 */
     public static List<String> installedZigVersions(Context c) {
         List<String> out = new ArrayList<>();
-        File[] all = new File(microuiRoot(c), "pkgs").listFiles();
+        File[] all = zvmHome(c).listFiles(File::isDirectory);
         if (all != null) {
             for (File d : all) {
-                String id = d.getName();
-                if (id.equals(ZIG_ID) || !isZigPackageId(id) || !zigIdForAbi(c, id)
-                        || !new File(d, "zig").isFile()) continue;
-                out.add(versionOfId(id));
+                String v = d.getName();
+                if (v.equals("bin") || v.equals("self")) continue;
+                if (!v.matches("\\d+(\\.\\d+)+")) continue;
+                if (new File(d, "zig").isFile()) out.add(v);
             }
         }
         out.sort((a, b) -> compareVersion(b, a));
         return out;
     }
 
-    /** 包 id → 版本号：zig-0.16.0-x64 → 0.16.0。 */
-    private static String versionOfId(String id) {
-        String v = id.substring("zig-".length());
-        return v.endsWith("-x64") ? v.substring(0, v.length() - "-x64".length()) : v;
-    }
-
-    /** 当前生效的 zig 版本号；未设置或旧版无版本号时返回 ""。 */
-    public static String zigCurrentVersion(Context c) {
-        String id = zigCurrentId(c);
-        return id.isEmpty() || id.equals(ZIG_ID) ? "" : versionOfId(id);
-    }
-
-    /**
-     * 当前 ABI 下可选的全部 zig 版本（含未下载）：内置索引里的 zig 包 + 已安装版本，新的在前。
-     * 用于新建项目时把未下载版本也列出来（置灰、点击去下载）。
-     */
-    public static List<String> availableZigVersions(Context c, String manifestJson) {
-        List<String> out = new ArrayList<>();
-        try {
-            for (Pkg p : Pkg.parseIndex(manifestJson)) {
-                if (!isZigPackageId(p.id) || !zigIdForAbi(c, p.id)) continue;
-                String v = p.version != null && !p.version.isEmpty() ? p.version : versionOfId(p.id);
-                if (!out.contains(v)) out.add(v);
-            }
-        } catch (Exception ignored) { }
+    /** 新建项目可选版本：固定几个常用版本（不检测是否已下载）+ 已安装版本，新的在前。 */
+    public static List<String> availableZigVersions(Context c) {
+        List<String> out = new ArrayList<>(Arrays.asList("0.17.1", "0.16.0", "0.15.2"));
         for (String v : installedZigVersions(c)) if (!out.contains(v)) out.add(v);
         out.sort((a, b) -> compareVersion(b, a));
         return out;
     }
 
-    /** 版本号（如 0.16.0）对应当前 ABI 的已安装包 id；未安装返回 null。 */
+    /** 版本号（如 0.16.0）对应的已安装包 id；未安装返回 null。 */
     public static String zigPackageIdForVersion(Context c, String version) {
         if (version == null || version.trim().isEmpty()) return null;
-        String id = "zig-" + version.trim() + (isX86(c) ? "-x64" : "");
-        return new File(new File(microuiRoot(c), "pkgs"), id + "/zig").isFile() ? id : null;
+        String v = version.trim();
+        return new File(new File(zvmHome(c), v), "zig").isFile() ? "zig-" + v : null;
     }
 
-    /** 切换当前 zig 到指定版本；版本未安装时返回 false 且不改当前设置。 */
+    /** 切换当前 zig：把 ~/.zvm/bin 指到 ~/.zvm/&lt;version&gt;（与 zvm use 的结构一致）。 */
     public static boolean useZigVersion(Context c, String version) {
-        String id = zigPackageIdForVersion(c, version);
-        if (id == null) return false;
-        if (id.equals(zigCurrentId(c))) return true;
-        File f = new File(new File(microuiRoot(c), "state"), "zig-current");
+        if (version == null || version.trim().isEmpty()) return false;
+        String v = version.trim();
+        File vdir = new File(zvmHome(c), v);
+        if (!new File(vdir, "zig").isFile()) return false;
+        if (v.equals(zigCurrentVersion(c))) return true;
+        File bin = new File(zvmHome(c), "bin");
         try {
-            f.getParentFile().mkdirs();
-            Files.write(f.toPath(), id.getBytes(StandardCharsets.UTF_8));
+            zvmHome(c).mkdirs();
+            if (java.nio.file.Files.isSymbolicLink(bin.toPath())) {
+                java.nio.file.Files.delete(bin.toPath());
+            } else if (bin.exists()) {
+                PackageManager.deleteRecursive(bin);
+            }
+            // 链接目标写成容器内路径（/root/.zvm/<版本>），否则 proot 里会指向宿主机绝对路径而失效
+            java.nio.file.Files.createSymbolicLink(bin.toPath(),
+                    java.nio.file.Paths.get("/root/.zvm/" + v));
             return true;
-        } catch (IOException e) {
+        } catch (Exception e) {
             return false;
         }
     }
 
-    /** 进入/编译项目时按 config.json 的 zigVersion 自动切换工具链；未声明或该版本未安装则保持现状。 */
-    public static void useZigForProject(Context c, File projectDir) {
-        if (projectDir == null) return;
+    /** 读项目 config.json 的 zigVersion；没有返回 ""。 */
+    public static String zigVersionForProject(File projectDir) {
+        if (projectDir == null) return "";
         File f = new File(projectDir, "config.json");
         if (!f.isFile()) f = new File(projectDir, "microui.json");
         try {
-            if (!f.isFile()) return;
-            String v = new org.json.JSONObject(
+            if (!f.isFile()) return "";
+            return new org.json.JSONObject(
                     new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8))
                     .optString("zigVersion", "");
-            if (!v.isEmpty()) useZigVersion(c, v);
-        } catch (Exception ignored) { }
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    /** 进入/编译项目时按 config.json 的 zigVersion 自动切换工具链；未安装则保持现状。 */
+    public static void useZigForProject(Context c, File projectDir) {
+        String v = zigVersionForProject(projectDir);
+        if (!v.isEmpty()) useZigVersion(c, v);
+    }
+
+    /**
+     * shell 里确保使用指定 Zig 版本：先 use，失败再 zvm i 下载后 use。
+     * 用于终端启动与编译命令，避免依赖 App 侧检测。
+     */
+    public static String zvmEnsureShell(String version) {
+        if (version == null || version.trim().isEmpty()) return "";
+        String v = version.trim();
+        return "if command -v zvm >/dev/null 2>&1; then "
+                + "zvm use '" + v + "' >/dev/null 2>&1 || "
+                + "{ echo '正在安装 Zig " + v + "...'; zvm i '" + v + "' && zvm use '" + v + "'; }; "
+                + "fi; ";
     }
 
     private static int compareVersion(String a, String b) {
@@ -235,18 +241,6 @@ public final class ProotRunner {
         try { return Integer.parseInt(s.trim()); } catch (NumberFormatException e) { return 0; }
     }
 
-    /** 切换当前 zig 版本（写入标记文件，终端下次启动生效）。 */
-    public static void setZigCurrentId(Context c, String id) throws IOException {
-        setZigCurrentId(microuiRoot(c), id);
-    }
-
-    /** 同上，root 是 files/microui；供不持有 Context 的包任务层调用。 */
-    public static void setZigCurrentId(File microuiRoot, String id) throws IOException {
-        File f = new File(new File(microuiRoot, "state"), "zig-current");
-        f.getParentFile().mkdirs();
-        Files.write(f.toPath(), id.getBytes(StandardCharsets.UTF_8));
-    }
-
     public static File projectsDir(Context c) {
         return new File(microuiRoot(c), "projects");
     }
@@ -259,10 +253,11 @@ public final class ProotRunner {
         return missing.isEmpty() ? "" : "缺少内置 native 库: " + missing;
     }
 
+    /** 创建项目的前置条件：proot native 库 + Ubuntu rootfs + zvm 均已就绪。 */
     public static boolean ready(Context c) {
         return missingBinaries(c).isEmpty()
                 && new File(rootfs(c), "usr/bin/bash").isFile()
-                && new File(zigDist(c), "zig").isFile();
+                && zvmExe(c).isFile();
     }
 
     /**
@@ -270,7 +265,8 @@ public final class ProotRunner {
      * 初始任务直接由 bash -c 执行，避免内部命令被 PTY 回显；结束后进入正常交互终端。
      */
     public static ProcessBuilder terminal(Context c, String projectPath, String runCommand,
-                                          String successMarker, int columns, int rows) throws IOException {
+                                          String successMarker, String zigVersion,
+                                          int columns, int rows) throws IOException {
         File zigProjects = new File(c.getFilesDir(), "zig");
         zigProjects.mkdirs();
         // proot 的绑定目标必须已存在，否则静默忽略：先在 rootfs 里建好 ~/projects 挂载点
@@ -305,6 +301,9 @@ public final class ProotRunner {
                 + "if [ -t 0 ] && [ -n \"$4\" ] && [ -n \"$5\" ]; then stty rows \"$5\" cols \"$4\" 2>/dev/null; fi; "
                 + "__zigeditor_rc=0; "
                 + "if [ -n \"$1\" ]; then cd \"$1\" || __zigeditor_rc=$?; fi; "
+                // 按项目配置自动切 Zig 版本；本机没下载过就当场 zvm i 下载
+                + "if [ -n \"$6\" ]; then zvm use \"$6\" >/dev/null 2>&1 || "
+                + "{ echo \"正在安装 Zig $6...\"; zvm i \"$6\" && zvm use \"$6\"; }; fi; "
                 + "if [ -n \"$2\" ]; then "
                 + "if [ \"$__zigeditor_rc\" -eq 0 ]; then ( eval \"$2\" ); __zigeditor_rc=$?; fi; "
                 // su 模式下 zig init / zig build 生成的文件属 root，补一次写权限，否则 App 保存会 Permission denied；
@@ -320,7 +319,8 @@ public final class ProotRunner {
                 projectPath == null ? "" : projectPath, runCommand == null ? "" : runCommand,
                 successMarker == null ? "" : successMarker,
                 columns > 0 ? String.valueOf(columns) : "",
-                rows > 0 ? String.valueOf(rows) : ""), env);
+                rows > 0 ? String.valueOf(rows) : "",
+                zigVersion == null ? "" : zigVersion), env);
     }
 
     /**
@@ -380,10 +380,11 @@ public final class ProotRunner {
         binds.add(outDir.getAbsolutePath() + ":/out");
         binds.add(sdlDir.getAbsolutePath() + ":/sdl");
 
-        StringBuilder cmd = new StringBuilder("umask 022; set -e; cd /work; "
-                + "mkdir -p /out /tmp/zc /tmp/zgc; "
-                + "/opt/zig/zig build-lib -dynamic -fstrip -O ReleaseSmall -target aarch64-linux-android "
-                + "--name microzig");
+        StringBuilder cmd = new StringBuilder("umask 022; set -e; cd /work; ")
+                .append(zvmEnsureShell(zigVersionForProject(srcDir)))
+                .append("mkdir -p /out /tmp/zc /tmp/zgc; ")
+                .append("zig build-lib -dynamic -fstrip -O ReleaseSmall -target aarch64-linux-android ")
+                .append("--name microzig");
         for (BuildProfile.Module m : profile.modules) {
             for (String dep : m.deps) cmd.append(" --dep ").append(dep);
             cmd.append(" \"-M").append(m.name).append('=').append(m.path).append('"');
@@ -421,8 +422,9 @@ public final class ProotRunner {
 
         String zigCmd = customCommand != null && !customCommand.trim().isEmpty()
                 ? customCommand.trim() : defaultNativeLibCommand(outFile.getName());
-        String cmd = "umask 022; set -e; cd /work; mkdir -p /tmp/zc /tmp/zgc; "
-                + "export PATH=/opt/zig:$PATH; "
+        String cmd = "umask 022; set -e; cd /work; "
+                + zvmEnsureShell(zigVersionForProject(srcDir))
+                + "mkdir -p /tmp/zc /tmp/zgc; "
                 + zigCmd + "; "
                 // su 模式下产物属 root，放开读权限，否则 app 进程导出时 AccessDeniedException
                 // 用通配符：产物名可能与预期不同（项目改名 / 自定义命令）
@@ -499,6 +501,8 @@ public final class ProotRunner {
         if (!proot.isFile()) throw new IOException("缺少 " + proot + "（检查 jniLibs 与 extractNativeLibs=true）");
         if (!new File(rootfs(c), "usr").isDirectory())
             throw new IOException("Ubuntu rootfs 未安装：" + rootfs(c));
+        ensureResolvConf(rootfs(c));
+        ensureCaBundle(rootfs(c));
 
         List<String> args = new ArrayList<>();
         args.add(proot.getAbsolutePath());
@@ -507,13 +511,21 @@ public final class ProotRunner {
         args.add("--kill-on-exit");
         args.add("-w"); args.add("/root");
         for (String sys : new String[]{"/dev", "/proc", "/sys"}) { args.add("-b"); args.add(sys); }
-        args.add("-b"); args.add(zigDist(c).getAbsolutePath() + ":/opt/zig");
-        // 用户包：挂到 /pkgs/<id>，含 bin/ 的加入 PATH（见下面的 env）
+        // zvm 包挂到 /opt/zvm；Zig 版本由 zvm 装到 ~/.zvm，用 ~/.zvm/bin 里的 zig
+        File zd = zvmDist(c);
+        if (new File(zd, "zvm").isFile()) { args.add("-b"); args.add(zd.getAbsolutePath() + ":/opt/zvm"); }
+        // 用户包：挂到 /pkgs/<id>，有 bin/ 用 bin/，没有就用包根目录，都加进 PATH
         List<File> userPkgs = customPackages(c);
         StringBuilder userPath = new StringBuilder();
         for (File d : userPkgs) {
-            args.add("-b"); args.add(d.getAbsolutePath() + ":/pkgs/" + d.getName());
-            if (new File(d, "bin").isDirectory()) userPath.append(":/pkgs/").append(d.getName()).append("/bin");
+            String id = d.getName();
+            File content = new File(d, PackageManager.BUNDLE);
+            if (!content.isDirectory()) content = d; // 兼容旧版直接解包的包
+            args.add("-b"); args.add(content.getAbsolutePath() + ":/pkgs/" + id);
+            if (new File(content, "bin").isDirectory())
+                userPath.append(":/pkgs/").append(id).append("/bin");
+            else
+                userPath.append(":/pkgs/").append(id);
         }
         for (String b : extraBinds) { args.add("-b"); args.add(b); }
         args.addAll(cmd);
@@ -526,7 +538,11 @@ public final class ProotRunner {
                 {"LD_LIBRARY_PATH", nativeDir(c).getAbsolutePath()},
                 {"PROOT_NO_SECCOMP", "1"},
                 {"HOME", "/root"},
-                {"PATH", "/opt/zig" + userPath + ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
+                {"ZVM_INSTALL", "/opt/zvm"},
+                {"PATH", "/root/.zvm/bin:/opt/zvm" + userPath
+                        + ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
+                {"SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt"},
+                {"SSL_CERT_DIR", "/etc/ssl/certs"},
                 {"TERM", "xterm-256color"},
                 // 空 PS1：命令提示符由 App 侧打印，避免 shell 再输出一遍
                 {"PS1", ""},
@@ -552,6 +568,49 @@ public final class ProotRunner {
         }
         pb.redirectErrorStream(true);
         return pb;
+    }
+
+    /**
+     * rootfs 自带的 resolv.conf 常指向 systemd-resolved（::1 / 127.0.0.1），
+     * proot 里没有该服务，DNS 会全部失败；换成公共 DNS。
+     */
+    private static void ensureResolvConf(File rootfs) {
+        File f = new File(new File(rootfs, "etc"), "resolv.conf");
+        String want = "nameserver 223.5.5.5\nnameserver 119.29.29.29\nnameserver 8.8.8.8\n";
+        try {
+            if (f.isFile()) {
+                String s = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+                if (!s.contains("::1") && !s.contains("127.0.0.1") && !s.trim().isEmpty()) return;
+            }
+            f.getParentFile().mkdirs();
+            Files.write(f.toPath(), want.getBytes(StandardCharsets.UTF_8));
+        } catch (IOException ignored) { }
+    }
+
+    /** Ubuntu base 不带 CA 证书，把 Android 的根证书拼成 bundle，供 zvm/curl 等校验 HTTPS。 */
+    private static void ensureCaBundle(File rootfs) {
+        File dst = new File(rootfs, "etc/ssl/certs/ca-certificates.crt");
+        try {
+            if (dst.isFile() && dst.length() > 50000) return;
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            for (File dir : new File[]{new File("/system/etc/security/cacerts"),
+                    new File("/apex/com.android.conscrypt/cacerts")}) {
+                File[] files = dir.listFiles();
+                if (files == null) continue;
+                for (File f : files) {
+                    if (!f.isFile()) continue;
+                    try (java.io.InputStream in = new java.io.FileInputStream(f)) {
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                        out.write('\n');
+                    } catch (java.io.IOException ignored) { }
+                }
+            }
+            if (out.size() == 0) return;
+            dst.getParentFile().mkdirs();
+            Files.write(dst.toPath(), out.toByteArray());
+        } catch (Exception ignored) { }
     }
 
     /** 从模板 APK 里取出链接所需的 libSDL3.so / libSDL3_ttf.so（仅链接，不需要可执行）。 */

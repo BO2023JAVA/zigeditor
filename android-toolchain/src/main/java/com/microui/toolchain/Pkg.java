@@ -12,7 +12,7 @@ import java.util.List;
  *
  * 两种载体都使用同一组字段：
  *  - 仓库索引 manifest.json：{"schema":1,"packages":[Pkg, ...]}，含 size/sha256/url；
- *  - 包内自描述 pkg.json（位于压缩包根目录）：不含 size/sha256（无法自指），用于本地导入。
+ *  - 标准包根目录 meta.json + bundle/：用于 pkgs/ 扫描与本地导入/导出。
  */
 public final class Pkg {
 
@@ -36,6 +36,8 @@ public final class Pkg {
     public String abi = "";
     public long size;
     public int minSdk;
+    /** 核心包（Ubuntu / zvm）：固定显示在核心列表，不参与自定义包扫描。 */
+    public boolean core;
     /** 多源下载：按顺序尝试，单源失败自动切下一个（主源 + 国内镜像）。 */
     public final List<String> urls = new ArrayList<>();
     public final List<String> depends = new ArrayList<>();
@@ -64,6 +66,7 @@ public final class Pkg {
         p.abi = o.optString("abi", "");
         p.size = o.optLong("size", 0);
         p.minSdk = o.optInt("minSdk", 0);
+        p.core = o.optBoolean("core", false);
         p.notes = o.optString("notes", "");
         JSONArray us = o.optJSONArray("urls");
         if (us != null) for (int i = 0; i < us.length(); i++) p.urls.add(us.getString(i));
@@ -89,6 +92,7 @@ public final class Pkg {
         if (!abi.isEmpty()) o.put("abi", abi);
         if (size > 0) o.put("size", size);
         if (minSdk > 0) o.put("minSdk", minSdk);
+        if (core) o.put("core", true);
         if (!urls.isEmpty()) o.put("urls", new JSONArray(urls));
         if (!selfHosted.isEmpty()) o.put("self_hosted", selfHosted);
         if (!discoverPattern.isEmpty()) o.put("discoverPattern", discoverPattern);

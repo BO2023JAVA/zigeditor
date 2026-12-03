@@ -256,11 +256,6 @@ public final class PackageJobs {
             fire();
         });
 
-        // zig 是多版本包：装完即设为当前版本，用户不用再手动点一次切换
-        if (ProotRunner.isZigPackageId(p.id)) {
-            try { ProotRunner.setZigCurrentId(pm.root(), p.id); } catch (IOException ignored) { }
-        }
-
         j.phase = Phase.DONE;
         j.done = j.total = 0;
         j.currentFile = "";
@@ -348,22 +343,12 @@ public final class PackageJobs {
 
     // ------------------------------------------------------------ 卸载
 
+    /** 卸载 = 删除整个包文件夹，完成后直接从列表移除。 */
     public void uninstall(final String id) {
-        uninstall(id, null);
-    }
-
-    /** 完全删除：卸载已安装文件，同时删掉已下载的安装包缓存。 */
-    public void purge(final Pkg p) {
-        uninstall(p.id, p);
-    }
-
-    private void uninstall(final String id, final Pkg purgePkg) {
         Job j;
         synchronized (jobs) {
             j = new Job(id);
-            // 记下卸载前的版本，列表里的「已卸载」行还要显示它
-            String v = purgePkg != null ? purgePkg.version : pm.installedVersion(id);
-            j.version = v == null ? "" : v;
+            j.version = pm.installedVersion(id);
             jobs.put(id, j);
         }
         j.phase = Phase.INSTALLING;
@@ -373,17 +358,7 @@ public final class PackageJobs {
         exec.submit(() -> {
             try {
                 pm.uninstall(id);
-                if (purgePkg != null) pm.removeCached(purgePkg);
-                if (purgePkg != null) {
-                    // 完全删除后不再保留「已卸载」占位行
-                    removeJob(id);
-                    fire();
-                    return;
-                }
-                j.phase = Phase.UNINSTALLED;
-                j.currentFile = "";
-                j.done = j.total = 0;
-                persist(j);
+                removeJob(id);
             } catch (Exception e) {
                 fail(id, "卸载失败：" + e.getMessage());
                 return;
@@ -466,6 +441,7 @@ public final class PackageJobs {
         if (j == null) return "";
         switch (j.phase) {
             case DOWNLOADING: {
+                if (j.total <= 0 && j.done <= 0 && j.speed <= 0) return "连接中…";
                 String base = j.total > 0
                         ? PackageManager.fmtBytes(j.done) + " / " + PackageManager.fmtBytes(j.total)
                           + String.format(Locale.US, " (%.0f%%)", 100.0 * j.done / j.total)

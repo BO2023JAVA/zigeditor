@@ -92,14 +92,27 @@
         android:orientation="horizontal">
 
         <Button
-            android:id="@+id/pkg_zig_top"
+            android:id="@+id/pkg_terminal"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:background="@drawable/m3_button_tonal"
             android:foreground="?android:attr/selectableItemBackground"
             android:stateListAnimator="@null"
-            android:text="浏览 Zig 项目"
+            android:text="终端"
+            android:textAllCaps="false"
+            android:textColor="?attr/palette_on_secondary_container" />
+
+        <Button
+            android:id="@+id/pkg_zig_projects"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:background="@drawable/m3_button_tonal"
+            android:foreground="?android:attr/selectableItemBackground"
+            android:stateListAnimator="@null"
+            android:text="Zig 项目"
             android:textAllCaps="false"
             android:textColor="?attr/palette_on_secondary_container" />
 

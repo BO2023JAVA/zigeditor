@@ -26,13 +26,22 @@ import java.util.Locale;
  *
  * 目录布局（root = filesDir/microui）：
  *   cache/            下载缓存（<id>-<version>.<fmt> 与 .part）
- *   pkgs/<id>/        解包型包的安装目录
- *   projects/<dir>/   项目型包的落地目录（如游戏模板源码）
- *   state/<id>.json   安装记录（版本、sha256、大小、目标目录）
- *   tmp/              安装临时目录（成功后 rename，失败则删除）
- *   proot-tmp/        proot 的 PROOT_TMP_DIR
+ *   pkgs/<id>/meta.json  标准包元数据（id/name/version/core）
+ *   pkgs/<id>/bundle/    干净解压后的包内容（ProotRunner 直接挂载）
+ *   projects/<dir>/      项目型包的落地目录（如游戏模板源码）
+ *   state/<id>.json      旧版安装记录（仅用于兼容已装环境）
+ *   tmp/                 安装临时目录（成功后 rename，失败则删除）
+ *   proot-tmp/           proot 的 PROOT_TMP_DIR
  */
 public final class PackageManager {
+
+    public static final String META = "meta.json";
+    public static final String BUNDLE = "bundle";
+
+    /** 核心包 id：Ubuntu rootfs 与 zvm（按 ABI 各一份）。 */
+    public static final String[] CORE_IDS = {
+            "ubuntu-runtime", "ubuntu-runtime-x64", "zvm", "zvm-x64"
+    };
 
     public interface Progress {
         /** done/total <= 0 表示未知总长；total=-1 表示解包阶段。 */
@@ -73,6 +82,8 @@ public final class PackageManager {
     public File root() { return root; }
     public File cache() { return cache; }
     public File packageDir(String id) { return new File(pkgs, id); }
+    public File metaFile(String id) { return new File(packageDir(id), META); }
+    public File bundleDir(String id) { return new File(packageDir(id), BUNDLE); }
     public File projectsDir() { return projects; }
     public File prootTmpDir() { File d = new File(root, "proot-tmp"); d.mkdirs(); return d; }
 
@@ -201,7 +212,7 @@ public final class PackageManager {
      */
     private File[] cachedFiles(Pkg p) {
         File[] all = cache.listFiles((d, n) -> n.startsWith(p.id + "-")
-                && n.substring(p.id.length() + 1).matches("\\d.*\\.(zip|tar\\.gz|tar\\.xz|tgz)(\\.part)?"));
+                && n.substring(p.id.length() + 1).matches("\\d.*\\.(zip|tar|tar\\.gz|tar\\.xz|tgz)(\\.part)?"));
         return all == null ? new File[0] : all;
     }
 
@@ -622,10 +633,14 @@ public final class PackageManager {
      *  - 大小不一致：截断或源已换版本；
      *  - sha256 不一致：内容与索引不同（截断/篡改/镜像不同步）；
      *  - sha256 是占位符：索引没生成；
-     *  - id/version 与包内 pkg.json 不一致：索引与包不同步。
-     * 目录页动态发现的源允许版本轮换（放宽 size/sha），但 id/version 仍以包内 pkg.json 为准。
+     *  - id/version 与包内 meta.json 不一致：索引与包不同步。
+     * 目录页动态发现的源允许版本轮换（放宽 size/sha），但 id/version 仍以包内 meta.json 为准。
      */
     void verifyArchive(Pkg p, File archive) throws IOException {
+        verifyArchive(p, archive, false);
+    }
+
+    void verifyArchive(Pkg p, File archive, boolean trustedMeta) throws IOException {
         long actualSize = archive.length();
         boolean rotated = p.sourceDiscovered;
         if (p.size > 0 && actualSize != p.size) {
@@ -649,14 +664,14 @@ public final class PackageManager {
                 log("目录发现的源版本已轮换：sha256 与索引不同，按实际内容继续（" + shortHash(actualSha) + "）");
             }
         }
-        Pkg meta = readPkgJson(archive, p.format);
+        Pkg meta = (p.core || trustedMeta) ? null : readMetaJson(archive, p.format);
         if (meta != null) {
             if (!p.id.equals(meta.id))
                 throw new PkgException(PkgException.Stage.MANIFEST,
-                        "id 不匹配：索引 " + p.id + "，包内 pkg.json " + meta.id);
+                        "id 不匹配：索引 " + p.id + "，包内 meta.json " + meta.id);
             if (!p.version.equals(meta.version))
                 throw new PkgException(PkgException.Stage.MANIFEST,
-                        "版本不匹配：索引 " + p.version + "，包内 pkg.json " + meta.version);
+                        "版本不匹配：索引 " + p.version + "，包内 meta.json " + meta.version);
         }
         if (rotated) {
             p.size = actualSize;
@@ -672,87 +687,136 @@ public final class PackageManager {
         return h == null || h.length() <= 12 ? h : h.substring(0, 12) + "…";
     }
 
-    /** 读取包根目录 pkg.json（不存在/格式不支持时返回 null）。tar.xz 现在也支持。 */
-    private static Pkg readPkgJson(File archive, String format) {
+    /** 读取标准包根目录 meta.json（不存在或不是标准包时返回 null）。 */
+    static Pkg readMetaJson(File archive, String format) {
         if (format == null) return null;
         try {
-            byte[] b = ArchiveExtractor.readMember(archive, format, "pkg.json");
+            byte[] b = ArchiveExtractor.readMember(archive, format, META);
             return Pkg.fromJson(new JSONObject(new String(b, StandardCharsets.UTF_8)));
         } catch (Exception e) {
             return null;
         }
     }
 
-    /** 校验 + 解包 + 写入安装记录。失败时不留下半成品。 */
+    /**
+     * 安装到标准包目录：pkgs/&lt;id&gt;/meta.json + pkgs/&lt;id&gt;/bundle/。
+     * 索引里的官方包（Ubuntu rootfs / zvm）本身没有 meta.json，解包内容直接作为 bundle；
+     * 本地标准包（根目录已有 meta.json + bundle/）按原样保留。
+     */
     public void install(Pkg p, File archive, Progress cb) throws IOException, org.json.JSONException {
         install(p, archive, cb, null);
     }
 
-    /** 带解包进度的安装。extractL 只在解包阶段回调（zip 条目数 / tar.gz 压缩字节）。 */
+    /** 带解包进度的安装。extractL 只在解包阶段回调（zip 条目数 / tar 字节数）。 */
     public void install(Pkg p, File archive, Progress cb, ArchiveExtractor.ExtractListener extractL)
             throws IOException, org.json.JSONException {
-        verifyArchive(p, archive);
+        install(p, archive, cb, extractL, false);
+    }
+
+    /** trustedMeta=true 时不再用包内 meta.json 校验（本地导入由用户确认元数据）。 */
+    public void install(Pkg p, File archive, Progress cb, ArchiveExtractor.ExtractListener extractL,
+                        boolean trustedMeta) throws IOException, org.json.JSONException {
+        verifyArchive(p, archive, trustedMeta);
         for (String dep : p.depends)
             if (!isInstalled(dep, null))
                 throw new PkgException(PkgException.Stage.MANIFEST, "缺少依赖包: " + dep);
 
-        File target = p.mode.equals(Pkg.MODE_PROJECT)
-                ? new File(projects, p.installPathName())
-                : new File(pkgs, p.installPathName());
+        File target = new File(pkgs, p.id);
         File work = new File(tmp, p.id + "-" + System.currentTimeMillis());
         if (!work.mkdirs())
             throw new PkgException(PkgException.Stage.PERMISSION, "无法创建临时目录: " + work);
         try {
             if (cb != null) cb.onProgress(p, 0, -1);
+            File raw = new File(work, "raw");
             ArchiveExtractor.Result r;
             try {
-                r = ArchiveExtractor.extract(archive, p.format, work, symlinker, extractL);
+                r = ArchiveExtractor.extract(archive, p.format, raw, symlinker, extractL);
             } catch (IOException e) {
                 throw new PkgException(PkgException.Stage.EXTRACT,
                         "解包 " + p.format + " 失败：" + e.getMessage()
                                 + "（常见原因：磁盘写满、包不完整、格式与 manifest 不符）", e);
             }
-            // 官方发布包常带版本目录（如 zig-aarch64-linux-0.17.0/）：
-            // 只有一个子目录且其中含 zig 或 pkg.json 时，把内容提到安装根目录，
-            // 这样 ProotRunner 绑定到 /opt/zig 后能直接找到 ./zig。
-            if (p.mode.equals(Pkg.MODE_UNPACK)) collapseSingleRoot(work);
-            // 原子替换：先把旧目录改名挪开，再把新目录 rename 到目标位置。
-            // 旧目录可能因安装被中断而留下删不掉的残留子目录（文件系统不一致），
-            // 所以用唯一的隐藏名挪开：固定名字会和上次的残留撞名，让 rename 也失败。
+            File metaSrc = new File(raw, META);
+            File bundleSrc = new File(raw, BUNDLE);
+            File bundle;
+            if (metaSrc.isFile() && bundleSrc.isDirectory()) {
+                // 标准包：把 meta.json / bundle 从 raw 提到包根目录
+                File[] kids = raw.listFiles();
+                if (kids != null) for (File k : kids) {
+                    if (!k.renameTo(new File(work, k.getName())))
+                        throw new PkgException(PkgException.Stage.EXTRACT,
+                                "无法整理包目录: " + k.getName());
+                }
+                bundle = new File(work, BUNDLE);
+            } else {
+                collapseSingleRoot(raw);
+                bundle = new File(work, BUNDLE);
+                if (!bundle.mkdirs() && !bundle.isDirectory())
+                    throw new PkgException(PkgException.Stage.PERMISSION, "无法创建 " + bundle);
+                File[] kids = raw.listFiles();
+                if (kids != null) for (File k : kids) {
+                    if (!k.renameTo(new File(bundle, k.getName())))
+                        throw new PkgException(PkgException.Stage.EXTRACT,
+                                "无法整理包目录: " + k.getName());
+                }
+            }
+            deleteRecursive(raw); // 空壳目录，不留在包里
+            // zip 不保留权限位：给 bin/ 与已知可执行文件补权限
+            makeBinExecutable(new File(bundle, "bin"));
+            new File(bundle, "zvm").setExecutable(true, false);
+            checkCoreLayout(p.id, bundle);
+            writeMeta(p, bundle, work, r.bytes);
+
+            // 原子替换：旧目录挪开再 rename；旧目录（可能上万文件）异步删除，不阻塞安装完成
             File old = new File(pkgs, "." + p.id + ".old-" + System.currentTimeMillis());
             if (target.exists() && !target.renameTo(old)) deleteRecursive(target);
             if (!work.renameTo(target)) {
-                // 少数机型/场景 rename 会失败（跨挂载点、目录被占用等），退化为直接解包到目标目录
                 deleteRecursive(work);
                 deleteRecursive(target);
                 if (!target.mkdirs() && !target.isDirectory())
                     throw new PkgException(PkgException.Stage.PERMISSION,
                             "无法创建安装目录 " + target + "（存储只读或空间不足）");
-                try {
-                    r = ArchiveExtractor.extract(archive, p.format, target, symlinker, extractL);
-                } catch (IOException e) {
-                    deleteRecursive(target);
-                    throw new PkgException(PkgException.Stage.EXTRACT,
-                            "解包到 " + target + " 失败：" + e.getMessage()
-                                    + "（常见原因：磁盘写满、包不完整、格式与 manifest 不符）", e);
-                }
-                if (p.mode.equals(Pkg.MODE_UNPACK)) collapseSingleRoot(target);
+                throw new PkgException(PkgException.Stage.EXTRACT, "无法把包移动到 " + target);
             }
-            deleteRecursive(old);
-            // Zig 包必须能在安装根目录直接找到 ./zig，否则视为安装失败：
-            // 避免「显示已安装、编译时却找不到 zig」的矛盾状态
-            if (isZigPackageId(p.id) && !new File(target, "zig").isFile()) {
-                deleteRecursive(target);
-                throw new PkgException(PkgException.Stage.EXTRACT,
-                        "解包后没有找到 zig 可执行文件，安装目录结构异常："
-                                + "请确认使用的是官方 zig-<架构>-linux-<版本>.tar.xz");
-            }
-            // zip 不保留权限位：给 bin/ 下的文件补可执行位，保证自定义包里的命令能直接运行
-            if (p.mode.equals(Pkg.MODE_UNPACK)) makeBinExecutable(new File(target, "bin"));
-            writeState(p, target, r);
+            deleteRecursiveAsync(old);
+            // 标准包只保留 meta.json + bundle/，安装成功后不再留压缩包
+            discardDownload(p);
         } finally {
             deleteRecursive(work);
         }
+    }
+
+    /** 核心包结构检查：Ubuntu 必须有 usr/bin/bash，zvm 必须有 zvm 可执行文件。 */
+    private static void checkCoreLayout(String id, File bundle) throws PkgException {
+        if (id.startsWith("ubuntu-runtime")
+                && !new File(bundle, "usr/bin/bash").isFile())
+            throw new PkgException(PkgException.Stage.EXTRACT,
+                    "Ubuntu 运行时缺少 usr/bin/bash，请使用官方 ubuntu-base rootfs");
+        if (id.startsWith("zvm") && !new File(bundle, "zvm").isFile())
+            throw new PkgException(PkgException.Stage.EXTRACT,
+                    "zvm 包缺少 zvm 可执行文件，请使用官方 zvm-linux-*.tar");
+    }
+
+    /** 写标准包元数据（core 用于把 Ubuntu/zvm 排除在自定义扫描之外）。 */
+    private void writeMeta(Pkg p, File bundle, File pkgRoot, long bytes)
+            throws IOException, org.json.JSONException {
+        JSONObject o = new JSONObject();
+        o.put("id", p.id);
+        o.put("name", p.name == null || p.name.isEmpty() ? p.id : p.name);
+        o.put("version", p.version);
+        o.put("core", p.core || isCoreId(p.id));
+        if (!p.abi.isEmpty()) o.put("abi", p.abi);
+        if (!p.notes.isEmpty()) o.put("notes", p.notes);
+        if (!p.sha256.isEmpty()) o.put("sha256", p.sha256);
+        o.put("installedAt", System.currentTimeMillis());
+        o.put("bundle", bundle.getName());
+        o.put("bytes", bytes);
+        writeText(new File(pkgRoot, META), o.toString(2));
+    }
+
+    private static boolean isCoreId(String id) {
+        for (String core : CORE_IDS) if (core.equals(id)) return true;
+        return false;
     }
 
     /** zip 不保留权限位：递归给目录下的文件补可执行位（tar 包自带权限则无影响）。 */
@@ -765,11 +829,7 @@ public final class PackageManager {
         }
     }
 
-    /**
-     * 本地 zip/tar.gz/tar.xz 导入：先读包根目录 pkg.json，再算实际 sha256 与声明值比对（预校验），
-     * 通过后才解包安装。pkg.json 未声明 sha256 时以实际值为准并记录，方便后续比对。
-     * 官方发布包（如 zig-aarch64-linux-0.16.0.tar.xz）不带 pkg.json，按文件名推断元数据后照常安装。
-     */
+    /** 本地导入 zip / tar / tar.gz / tar.xz 标准包（根目录 meta.json + bundle/）。 */
     public Pkg importLocal(File archive, Progress cb) throws IOException, org.json.JSONException {
         return importLocal(archive, cb, null);
     }
@@ -781,48 +841,63 @@ public final class PackageManager {
     }
 
     /**
-     * 本地导入。overwrite=false 时，若同版本已安装则抛 {@link AlreadyInstalledException}，
-     * 由界面询问「覆盖重装」，避免同一版本被静默重复导入。
+     * 本地导入标准包。overwrite=false 时，若同版本已安装则抛 {@link AlreadyInstalledException}，
+     * 由界面询问「覆盖重装」。核心包（Ubuntu / zvm）只能通过索引安装，不接受本地导入。
      */
     public Pkg importLocal(File archive, Progress cb, ArchiveExtractor.ExtractListener extractL,
                            boolean overwrite)
             throws IOException, org.json.JSONException {
-        String name = archive.getName().toLowerCase(Locale.US);
-        String format = name.endsWith(".zip") ? "zip"
-                : (name.endsWith(".tar.xz") || name.endsWith(".xz")) ? "tar.xz" : "tar.gz";
-        byte[] metaBytes = null;
-        try {
-            metaBytes = ArchiveExtractor.readMember(archive, format, "pkg.json");
-        } catch (IOException ignored) {
-            // 官方发布包没有 pkg.json：不能在这里直接失败，交给 inferLocal 识别
-        }
-        Pkg p;
-        if (metaBytes != null) {
-            p = Pkg.fromJson(new JSONObject(new String(metaBytes, StandardCharsets.UTF_8)));
-        } else {
-            p = inferLocal(archive, format);
-            log("包内没有 pkg.json，按文件名识别为 " + p.id + " v" + p.version);
-        }
+        return importLocal(archive, null, cb, extractL, overwrite);
+    }
+
+    /** 按扩展名判断压缩格式（包管理导入时先读 meta.json 用）。 */
+    public static String formatOf(String fileName) {
+        String n = fileName == null ? "" : fileName.toLowerCase(Locale.US);
+        return n.endsWith(".zip") ? "zip"
+                : (n.endsWith(".tar.xz") || n.endsWith(".xz")) ? "tar.xz"
+                : (n.endsWith(".tar") || n.endsWith(".tgz")) ? "tar" : "tar.gz";
+    }
+
+    /**
+     * 由界面确认元数据后再导入：provided 不为空时以它为准（用户可在弹窗里改 id/name/version），
+     * 包里有没有 meta.json 都按整包内容放进 bundle/。
+     */
+    public Pkg importLocal(File archive, Pkg provided, Progress cb,
+                           ArchiveExtractor.ExtractListener extractL, boolean overwrite)
+            throws IOException, org.json.JSONException {
+        String format = formatOf(archive.getName());
+        Pkg p = provided != null ? provided : readMetaJson(archive, format);
+        if (p == null)
+            throw new PkgException(PkgException.Stage.MANIFEST,
+                    "包内缺少 meta.json（标准包根目录需有 meta.json + bundle/）");
+        if (p.id == null || p.id.trim().isEmpty())
+            throw new PkgException(PkgException.Stage.MANIFEST, "meta.json 缺少 id");
+        p.id = p.id.trim();
+        if (p.name == null || p.name.trim().isEmpty()) p.name = p.id;
+        if (p.version == null || p.version.trim().isEmpty()) p.version = "1.0.0";
+        if (p.core || isCoreId(p.id))
+            throw new PkgException(PkgException.Stage.MANIFEST,
+                    p.id + " 是核心包，请通过在线安装，不要本地导入");
         p.format = format;
-        String declared = p.sha256;
         String actual = sha256(archive);
-        if (!declared.isEmpty() && !declared.equalsIgnoreCase(actual))
-            throw new PkgException(PkgException.Stage.VERIFY,
-                    "本地包 sha256 与 pkg.json 声明不符：声明 " + declared + "，实际 " + actual
-                            + "（文件可能在传输中被截断，或与声明的构建产物不是同一份）");
+        if (provided == null) {
+            String declared = p.sha256;
+            if (!declared.isEmpty() && !declared.equalsIgnoreCase(actual))
+                throw new PkgException(PkgException.Stage.VERIFY,
+                        "本地包 sha256 与 meta.json 声明不符：声明 " + declared + "，实际 " + actual);
+        }
         p.sha256 = actual;
         p.size = archive.length();
         if (!overwrite) {
             String installedVer = installedVersion(p.id);
             if (installedVer != null && installedVer.equals(p.version)) {
-                JSONObject st = readState(p.id);
-                String oldSha = st == null ? "" : st.optString("sha256", "");
+                JSONObject old = readMeta(p.id);
+                String oldSha = old == null ? "" : old.optString("sha256", "");
                 throw new AlreadyInstalledException(p.id, p.version, oldSha.equalsIgnoreCase(actual));
             }
         }
-        log("本地导入 " + p.id + " v" + p.version + " · sha256 " + actual
-                + (declared.isEmpty() ? "（pkg.json 未声明，已按实际值记录）" : "（与声明一致）"));
-        install(p, archive, cb, extractL);
+        log("本地导入 " + p.id + " v" + p.version + " · sha256 " + actual);
+        install(p, archive, cb, extractL, provided != null);
         return p;
     }
 
@@ -841,66 +916,17 @@ public final class PackageManager {
         }
     }
 
-    /**
-     * 没有 pkg.json 时，按文件名推断包身份（元数据与仓库清单保持一致）：
-     *   zig-aarch64-linux-0.16.0.tar.xz → id=zig-0.16.0（x86_64 的加 "-x64" 后缀）
-     *   ubuntu-base-24.04.x-base-arm64.tar.gz → id=ubuntu-runtime
-     * 版本号取文件名里第一个 x.y.z。
-     */
-    private Pkg inferLocal(File archive, String format) throws IOException {
-        String n = archive.getName().toLowerCase(Locale.US);
-        boolean x64 = n.contains("x86_64") || n.contains("x64");
-        java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("(\\d+\\.\\d+\\.\\d+)").matcher(n);
-        String version = m.find() ? m.group(1) : "";
-
-        Pkg p = new Pkg();
-        p.format = format;
-        p.mode = Pkg.MODE_UNPACK;
-        if (n.contains("zig")) {
-            if (version.isEmpty())
-                throw new IOException("包内没有 pkg.json，也无法从文件名识别 Zig 版本；"
-                        + "请把文件重命名成官方格式（如 zig-aarch64-linux-0.16.0.tar.xz）后重试");
-            p.id = "zig-" + version + (x64 ? "-x64" : "");
-            p.version = version;
-            p.name = "Zig " + version + (x64 ? " (x86_64-linux)" : " (aarch64-linux)");
-            p.abi = x64 ? "x86_64" : "arm64-v8a";
-            p.depends.add(x64 ? "ubuntu-runtime-x64" : "ubuntu-runtime");
-            p.notes = "本地导入的 Zig 官方包";
-        } else if (n.contains("ubuntu") || n.contains("rootfs")) {
-            p.id = "ubuntu-runtime" + (x64 ? "-x64" : "");
-            p.version = version.isEmpty() ? "local" : version;
-            p.name = "Ubuntu 运行时（本地导入）";
-            p.abi = x64 ? "x86_64" : "arm64-v8a";
-        } else {
-            throw new IOException("包内没有 pkg.json，也无法从文件名识别包类型"
-                    + "（文件名既不像 Zig 也不像 Ubuntu 运行时），请使用官方发布包");
-        }
-        return p;
-    }
-
-    /**
-     * 把带 zig/pkg.json 标记的嵌套版本目录提升到安装根目录。
-     * 不再要求「根目录里只有一个子目录」：旧安装残留的 lib 等文件会让提升失效，
-     * 导致 zig 二进制留在 zig-<arch>-<ver>/ 里、ProotRunner 找不到 ./zig。
-     */
+    /** 包内容只有一个顶层目录时，把该目录的内容提升到根，兼容带 wrapper 目录的包。 */
     private static void collapseSingleRoot(File dir) throws IOException {
         File[] kids = dir.listFiles();
         if (kids == null) return;
         File inner = null;
         for (File k : kids) {
-            if (!k.isDirectory()) continue;
-            File[] ik = k.listFiles();
-            if (ik == null) continue;
-            for (File f : ik) {
-                if (f.isFile() && ("zig".equals(f.getName()) || "pkg.json".equals(f.getName()))) {
-                    inner = k;
-                    break;
-                }
-            }
-            if (inner != null) break;
+            if (k.isFile()) return;
+            if (inner != null) return; // 多个目录：不折叠
+            inner = k;
         }
-        if (inner == null) return;
+        if (inner == null || !inner.isDirectory()) return;
         File[] innerKids = inner.listFiles();
         if (innerKids == null) return;
         for (File f : innerKids) {
@@ -917,39 +943,15 @@ public final class PackageManager {
         if (!inner.delete()) throw new IOException("无法删除多余的顶层目录: " + inner);
     }
 
+    /** 卸载即删除整个包文件夹（meta.json + bundle）。 */
     public void uninstall(String id) throws IOException {
-        JSONObject st = readState(id);
-        String path = st == null ? null : st.optString("target", "");
-        if (path != null && !path.isEmpty()) deleteRecursive(new File(path));
-        deleteRecursive(new File(pkgs, id)); // unpack 型可能残留空目录
+        deleteRecursive(new File(pkgs, id));
         File sf = new File(state, id + ".json");
         if (sf.exists()) Files.delete(sf.toPath());
     }
 
-    public boolean isInstalled(String id, String version) {
-        JSONObject st = readState(id);
-        if (st == null) return false;
-        if (version != null && !version.equals(st.optString("version"))) return false;
-        return new File(st.optString("target", "")).exists();
-    }
-
-    /** 已安装版本；未安装返回 null。Zig 包还要求根目录存在 zig 可执行文件。 */
-    public String installedVersion(String id) {
-        JSONObject st = readState(id);
-        if (st == null) return null;
-        File target = new File(st.optString("target", ""));
-        if (!target.exists()) return null;
-        if (isZigPackageId(id) && !new File(target, "zig").isFile()) return null;
-        return st.optString("version", "");
-    }
-
-    /** 包 id 是否为 zig 包（zig-toolchain 或 zig-<版本>[-x64]）。 */
-    private static boolean isZigPackageId(String id) {
-        return id != null && (id.equals("zig-toolchain") || id.startsWith("zig-"));
-    }
-
-    public JSONObject readState(String id) {
-        File f = new File(state, id + ".json");
+    public JSONObject readMeta(String id) {
+        File f = metaFile(id);
         if (!f.isFile()) return null;
         try {
             return new JSONObject(readText(f));
@@ -958,28 +960,58 @@ public final class PackageManager {
         }
     }
 
-    public List<String> listInstalled() {
-        List<String> out = new ArrayList<>();
-        // 排除 PackageJobs 的 *.job.json（任务状态文件，不是安装记录）
-        File[] all = state.listFiles((d, n) -> n.endsWith(".json") && !n.endsWith(".job.json"));
-        if (all != null) for (File f : all) out.add(f.getName().substring(0, f.getName().length() - 5));
-        java.util.Collections.sort(out);
+    public boolean isInstalled(String id, String version) {
+        String v = installedVersion(id);
+        return v != null && (version == null || version.equals(v));
+    }
+
+    /** 已安装版本（读 meta.json）；未安装返回 null。 */
+    public String installedVersion(String id) {
+        JSONObject m = readMeta(id);
+        if (m == null) return null;
+        File b = bundleDir(id);
+        if (!b.isDirectory()) return null;
+        return m.optString("version", "");
+    }
+
+    /** 扫描 pkgs/ 下所有带 meta.json 的标准包（自定义列表来源）。 */
+    public List<Pkg> scanPackages() {
+        List<Pkg> out = new ArrayList<>();
+        File[] all = pkgs.listFiles(File::isDirectory);
+        if (all == null) return out;
+        for (File d : all) {
+            if (d.getName().startsWith(".")) continue;
+            File mf = new File(d, META);
+            if (!mf.isFile() || !new File(d, BUNDLE).isDirectory()) continue;
+            try {
+                JSONObject m = new JSONObject(readText(mf));
+                Pkg p = Pkg.fromJson(m);
+                p.size = m.optLong("bytes", 0);
+                out.add(p);
+            } catch (Exception ignored) { }
+        }
+        out.sort((a, b) -> a.id.compareToIgnoreCase(b.id));
         return out;
     }
 
-    /** 安装记录摘要：id、版本、安装时间、字节数、文件数、目标目录。 */
+    public List<String> listInstalled() {
+        List<String> out = new ArrayList<>();
+        for (Pkg p : scanPackages()) out.add(p.id);
+        return out;
+    }
+
+    /** 安装记录摘要：id、版本、体积、安装时间。 */
     public String describe(String id) {
-        JSONObject s = readState(id);
-        if (s == null) return id + "：未安装";
+        JSONObject m = readMeta(id);
+        if (m == null) return id + "：未安装";
         String time = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
-                .format(new Date(s.optLong("installedAt", 0)));
-        return id + " " + s.optString("version") + " | " + fmtBytes(s.optLong("bytes"))
-                + " | " + s.optInt("files") + " 文件 | " + time + "\n  " + s.optString("target");
+                .format(new Date(m.optLong("installedAt", 0)));
+        return id + " " + m.optString("version") + " | " + fmtBytes(m.optLong("bytes"))
+                + " | " + time;
     }
 
     public long diskUsage(String id) {
-        JSONObject s = readState(id);
-        return s == null ? 0 : dirSize(new File(s.optString("target")));
+        return dirSize(packageDir(id));
     }
 
     public long totalDiskUsage() { return dirSize(root); }
@@ -1007,20 +1039,37 @@ public final class PackageManager {
         }
     }
 
-    private void writeState(Pkg p, File target, ArchiveExtractor.Result r) throws IOException, org.json.JSONException {
-        JSONObject o = new JSONObject();
-        o.put("id", p.id);
-        o.put("version", p.version);
-        o.put("sha256", p.sha256);
-        o.put("installedAt", System.currentTimeMillis());
-        o.put("bytes", r.bytes);
-        o.put("files", r.files);
-        o.put("dirs", r.dirs);
-        o.put("symlinks", r.symlinks);
-        o.put("skippedSymlinks", r.skippedSymlinks);
-        o.put("mode", p.mode);
-        o.put("target", target.getAbsolutePath());
-        writeText(new File(state, p.id + ".json"), o.toString(2));
+    /** 导出标准包：把 meta.json + bundle/ 压成 zip（仅导出时打包）。 */
+    public void exportPackage(String id, OutputStream out) throws IOException {
+        File pkg = packageDir(id);
+        if (!new File(pkg, META).isFile())
+            throw new IOException(id + " 不是标准包（缺少 meta.json）");
+        try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(out)) {
+            zipFile(zos, new File(pkg, META), META);
+            zipTree(zos, new File(pkg, BUNDLE), BUNDLE);
+        }
+    }
+
+    private static void zipTree(java.util.zip.ZipOutputStream zos, File dir, String prefix)
+            throws IOException {
+        File[] kids = dir.listFiles();
+        if (kids == null) return;
+        for (File k : kids) {
+            String name = prefix + "/" + k.getName();
+            if (k.isDirectory()) zipTree(zos, k, name);
+            else zipFile(zos, k, name);
+        }
+    }
+
+    private static void zipFile(java.util.zip.ZipOutputStream zos, File f, String name)
+            throws IOException {
+        zos.putNextEntry(new java.util.zip.ZipEntry(name));
+        try (InputStream in = new BufferedInputStream(new FileInputStream(f), 65536)) {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) zos.write(buf, 0, n);
+        }
+        zos.closeEntry();
     }
 
     private static String readText(File f) throws IOException {
@@ -1056,5 +1105,13 @@ public final class PackageManager {
         File[] kids = f.listFiles();
         if (kids != null) for (File k : kids) deleteRecursive(k);
         f.delete();
+    }
+
+    /** 旧包目录可能上万文件，删除放到后台，避免拖慢安装完成。 */
+    private static void deleteRecursiveAsync(File f) {
+        if (f == null || !f.exists()) return;
+        Thread t = new Thread(() -> deleteRecursive(f), "pkg-cleanup");
+        t.setDaemon(true);
+        t.start();
     }
 }

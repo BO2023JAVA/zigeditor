@@ -147,7 +147,7 @@ public class MainActivity extends ThemedActivity {
         if (com.microui.toolchain.ProotRunner.ready(this)) return;
         new AlertDialog.Builder(this)
                 .setTitle("先安装编译环境")
-                .setMessage("编译和运行需要 Ubuntu 运行时 + Zig 工具链（可在「包管理」在线下载或本地导入）。\n\n建议先安装，再开始新建项目。")
+                .setMessage("编译和运行需要 Ubuntu 运行时 + zvm（可在「包管理」在线下载）。\n\n建议先安装，再开始新建项目。")
                 .setPositiveButton("去安装", (d, w) -> startActivity(new Intent(this,
                         com.microui.zigeditor.terminal.PackagesActivity.class)))
                 .setNegativeButton("稍后", null)
@@ -546,78 +546,63 @@ public class MainActivity extends ThemedActivity {
         kindGroup.addView(nativeRadio);
         box.addView(kindGroup);
 
-        // Zig 版本：随项目写入 config.json，进入/编译项目时自动切换；灰色为未下载，点击去包管理
+        // Zig 版本：未安装的置灰且不可选，点一下跳包管理安装
         TextView zigCaption = new TextView(this);
-        zigCaption.setText("Zig 版本（灰色为未下载）");
+        zigCaption.setText("Zig 版本（灰色未安装，点击去安装）");
         zigCaption.setTextSize(12);
         zigCaption.setPadding(0, dp(10), 0, 0);
         box.addView(zigCaption);
 
-        java.util.List<String> zigInstalled =
+        java.util.List<String> zigOptions =
+                com.microui.toolchain.ProotRunner.availableZigVersions(this);
+        java.util.List<String> zigInstalledList =
                 com.microui.toolchain.ProotRunner.installedZigVersions(this);
-        java.util.List<String> zigOptions = new java.util.ArrayList<>(zigInstalled);
-        try (java.io.InputStream in = getAssets().open("packages-manifest.json")) {
-            java.io.ByteArrayOutputStream bout = new java.io.ByteArrayOutputStream();
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) > 0) bout.write(buf, 0, n);
-            zigOptions = com.microui.toolchain.ProotRunner.availableZigVersions(this, bout.toString("UTF-8"));
-        } catch (Exception ignored) { }
-
+        final java.util.Set<String> zigInstalled = new java.util.HashSet<>(zigInstalledList);
         RadioGroup zigGroup = new RadioGroup(this);
         zigGroup.setOrientation(RadioGroup.HORIZONTAL);
         java.util.Map<Integer, String> zigIdToVersion = new java.util.HashMap<>();
-        String curZig = com.microui.toolchain.ProotRunner.zigCurrentVersion(this);
-        // 应用/游戏/纯终端默认使用已下载的最新版（installedZigVersions 已按版本从新到旧排序）
-        final String latestInstalled = zigInstalled.isEmpty() ? "" : zigInstalled.get(0);
         final int[] lastInstalledId = {-1};
+        // 默认项目类型是「应用」：选最新已下载版本；原生 zig 才用 0.16
+        final String newestInstalled = zigInstalledList.isEmpty() ? "" : zigInstalledList.get(0);
+        String defaultZig = newestInstalled;
         for (String v : zigOptions) {
             RadioButton rb = new RadioButton(this);
             rb.setId(View.generateViewId());
             rb.setText(v);
-            boolean inst = zigInstalled.contains(v);
-            if (!inst) {
+            if (!zigInstalled.contains(v)) {
                 rb.setTextColor(ThemeSettings.color(this, R.attr.palette_on_surface_variant));
                 rb.setAlpha(0.55f);
             }
             zigGroup.addView(rb);
             zigIdToVersion.put(rb.getId(), v);
-            if (v.equals(latestInstalled)
-                    || (latestInstalled.isEmpty() && v.equals(curZig))) {
+            if (v.equals(defaultZig)) {
                 rb.setChecked(true);
                 lastInstalledId[0] = rb.getId();
             }
         }
         box.addView(zigGroup);
         zigGroup.setOnCheckedChangeListener((g, checkedId) -> {
-            if (checkedId == -1) return;
             String v = zigIdToVersion.get(checkedId);
             if (v == null) return;
-            if (zigInstalled.contains(v)) {
-                lastInstalledId[0] = checkedId;
-            } else {
-                // 未下载版本不选中，恢复上次选择并跳包管理下载
+            if (!zigInstalled.contains(v)) {
+                // 未安装版本不选中，直接去包管理下载
                 g.check(lastInstalledId[0]);
                 startActivity(new Intent(this,
                         com.microui.zigeditor.terminal.PackagesActivity.class));
+            } else {
+                lastInstalledId[0] = checkedId;
             }
         });
-        // 原生 zig 的 zig init 在 0.17.x 会崩溃，选原生类型时自动挑已安装的 0.16；
-        // 切回应用/游戏/纯终端时恢复默认的已下载最新版
+        // 原生 zig 的 zig init 在 0.17.x 会崩溃，选原生类型时优先选已安装的 0.16；
+        // 其他类型默认最新已下载版本
         kindGroup.setOnCheckedChangeListener((g, checkedId) -> {
-            if (checkedId == nativeRadio.getId()) {
-                for (java.util.Map.Entry<Integer, String> e : zigIdToVersion.entrySet()) {
-                    if (e.getValue().startsWith("0.16") && zigInstalled.contains(e.getValue())) {
-                        zigGroup.check(e.getKey());
-                        break;
-                    }
-                }
-            } else if (!latestInstalled.isEmpty()) {
-                for (java.util.Map.Entry<Integer, String> e : zigIdToVersion.entrySet()) {
-                    if (e.getValue().equals(latestInstalled)) {
-                        zigGroup.check(e.getKey());
-                        break;
-                    }
+            String target = checkedId == nativeRadio.getId()
+                    && zigInstalled.contains("0.16.0") ? "0.16.0" : newestInstalled;
+            if (target.isEmpty()) return;
+            for (java.util.Map.Entry<Integer, String> e : zigIdToVersion.entrySet()) {
+                if (e.getValue().equals(target)) {
+                    zigGroup.check(e.getKey());
+                    break;
                 }
             }
         });
@@ -688,25 +673,26 @@ public class MainActivity extends ThemedActivity {
                                 Toast.LENGTH_LONG).show();
                         return;
                     }
-                    // 原生项目仅支持 Zig 0.16：先校验再建目录，避免留下空项目
+                    // 没有 Ubuntu + zvm 不能创建：编译环境不完整时进项目也跑不起来
+                    if (!com.microui.toolchain.ProotRunner.ready(this)) {
+                        new AlertDialog.Builder(this)
+                                .setTitle("先安装核心包")
+                                .setMessage("创建项目前需要先安装 Ubuntu 运行时和 zvm。")
+                                .setPositiveButton("去包管理", (d, w) -> startActivity(new Intent(this,
+                                        com.microui.zigeditor.terminal.PackagesActivity.class)))
+                                .setNegativeButton("取消", null)
+                                .show();
+                        return;
+                    }
                     String kind = viewRadio.isChecked() ? "view"
                             : (guiRadio.isChecked() ? "game"
                             : (consoleRadio.isChecked() ? "console" : "native"));
-                    boolean isNative = "native".equals(kind);
                     String zigVer = zigIdToVersion.get(zigGroup.getCheckedRadioButtonId());
-                    if (zigVer == null) zigVer = "";
-                    if (isNative && (!zigVer.startsWith("0.16")
-                            || !com.microui.toolchain.ProotRunner.useZigVersion(this, zigVer))) {
-                        final String fName = nameText, fPkg = p, fVer = ver, fKind = kind, fZig = zigVer;
+                    if (zigVer == null || !zigInstalled.contains(zigVer)) {
                         new AlertDialog.Builder(this)
-                                .setTitle("建议使用 Zig 0.16 创建")
-                                .setMessage("原生项目推荐用 Zig 0.16 创建：0.17.x 在部分 ARM 手机执行 zig init 会崩溃或卡住。\n\n"
-                                        + "建议先在「包管理」中切换至 Zig 0.16.0 再创建。\n\n"
-                                        + "执意继续将使用 Zig " + (zigVer.isEmpty() ? "当前版本" : zigVer)
-                                        + " 创建；若终端里 zig init 崩溃或一直无响应，请删除项目并切换至 Zig 0.16.0 后重试。")
-                                .setPositiveButton("继续创建", (d, w) ->
-                                        doCreateProject(fName, fPkg, fVer, fKind, fZig))
-                                .setNeutralButton("去包管理", (d, w) -> startActivity(new Intent(this,
+                                .setTitle("Zig 版本未安装")
+                                .setMessage("请先在包管理里安装所需的 Zig 版本，再创建项目。")
+                                .setPositiveButton("去包管理", (d, w) -> startActivity(new Intent(this,
                                         com.microui.zigeditor.terminal.PackagesActivity.class)))
                                 .setNegativeButton("取消", null)
                                 .show();
@@ -1880,7 +1866,9 @@ public class MainActivity extends ThemedActivity {
         i.putExtra(com.microui.zigeditor.terminal.TerminalActivity.EXTRA_PROJECT_DIR,
                 dir.getAbsolutePath());
         i.putExtra(com.microui.zigeditor.terminal.TerminalActivity.EXTRA_AUTO_COMPILE, false);
-        i.putExtra(com.microui.zigeditor.terminal.TerminalActivity.EXTRA_RUN_CMD, "zig init");
+        i.putExtra(com.microui.zigeditor.terminal.TerminalActivity.EXTRA_RUN_CMD,
+                com.microui.toolchain.ProotRunner.zvmEnsureShell(
+                        com.microui.toolchain.ProotRunner.zigVersionForProject(dir)) + "zig init");
         i.putExtra(com.microui.zigeditor.terminal.TerminalActivity.EXTRA_OPEN_EDITOR_AFTER_RUN, true);
         startActivity(i);
     }

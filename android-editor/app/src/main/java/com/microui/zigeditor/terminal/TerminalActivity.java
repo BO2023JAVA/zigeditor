@@ -55,6 +55,8 @@ public class TerminalActivity extends ThemedActivity {
     public static final String EXTRA_AUTO_COMPILE = "extra_auto_compile";
     /** 原生 zig 项目专用：会话起来后在项目目录里直接执行这条命令（如 zig build run），不打包。 */
     public static final String EXTRA_RUN_CMD = "extra_run_cmd";
+    /** 不绑定项目时直接进入的目录（包管理页的终端入口用 /root）。 */
+    public static final String EXTRA_START_DIR = "extra_start_dir";
     /** 原生项目初始化：自动命令成功后自动跳回编辑页。 */
     public static final String EXTRA_OPEN_EDITOR_AFTER_RUN = "extra_open_editor_after_run";
     /** 原生项目「编译 so」：自定义编译命令（容器内 cwd=项目目录，为空用默认）。 */
@@ -78,6 +80,8 @@ public class TerminalActivity extends ThemedActivity {
     private volatile boolean destroyed;
     private boolean hostShell;
     private boolean ctrlArmed;
+    /** 正在执行 zvm i（下载/解压 Zig），返回时提示不要中断。 */
+    private boolean zvmInstalling;
     /** 终端字号（sp），两指缩放在 10–32 之间调整。 */
     private float fontSizeSp = 16f;
     private Button ctrlKey;
@@ -123,6 +127,11 @@ public class TerminalActivity extends ThemedActivity {
         String runCmd = getIntent().getStringExtra(EXTRA_RUN_CMD);
         soCommand = getIntent().getStringExtra(EXTRA_SO_CMD);
         soExportDir = getIntent().getStringExtra(EXTRA_SO_EXPORT);
+        String startDir = getIntent().getStringExtra(EXTRA_START_DIR);
+        if (proj == null && startDir != null) {
+            initialProjectPath = startDir;
+            initialRunCommand = runCmd;
+        }
         if (proj != null) {
             File dir = new File(proj);
             if (dir.isDirectory()) {
@@ -187,6 +196,21 @@ public class TerminalActivity extends ThemedActivity {
         super.onResume();
         // 从包管理装完 / 切换版本回来时，顶部版本号要跟着变
         refreshEnv();
+    }
+
+    /** zvm 下载/解压期间返回会提示：安装需等待，避免用户误以为可以立刻退出。 */
+    @Override
+    public void onBackPressed() {
+        if (zvmInstalling && session != null && session.isRunning() && !isShellIdle()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Zig 正在安装")
+                    .setMessage("下载/解压还没完成。返回后安装会在后台继续，但建议等它完成再离开。")
+                    .setPositiveButton("继续等待", null)
+                    .setNegativeButton("仍然返回", (d, w) -> finish())
+                    .show();
+            return;
+        }
+        super.onBackPressed();
     }
 
     @Override
@@ -366,7 +390,7 @@ public class TerminalActivity extends ThemedActivity {
         }
         String miss = ProotRunner.missingBinaries(this);
         if (!miss.isEmpty()) sb.append("⚠ ").append(miss).append("\n（需把 proot 的 4 个 .so 放进 jniLibs/arm64-v8a）");
-        else if (!ProotRunner.ready(this)) sb.append("提示：Ubuntu 运行时 / Zig 工具链未安装，先去「包管理」安装（或本地导入）。");
+        else if (!ProotRunner.ready(this)) sb.append("提示：Ubuntu 运行时 / zvm 未安装，先去「包管理」安装。");
         String abiHint = ProotRunner.abiSupportHint(this);
         if (!abiHint.isEmpty()) sb.append("\n⚠ ").append(abiHint);
         sb.append("\nproot 执行方式：").append(ProotRunner.suAvailable() ? "root (su)" : "应用进程（无 su）");
@@ -411,9 +435,13 @@ public class TerminalActivity extends ThemedActivity {
                 // 复用的是旧会话，初始化命令早已执行过，不要再拿旧的标记自动跳编辑页
                 openEditorAfterRun = false;
                 if (cmd != null) {
-                    if (isShellIdle()) session.write(cmd + "\r");
-                    else android.widget.Toast.makeText(this, "上一次命令还在执行，等它结束再点运行",
-                            android.widget.Toast.LENGTH_SHORT).show();
+                    if (isShellIdle()) {
+                        zvmInstalling = cmd.contains("zvm i");
+                        session.write(cmd + "\r");
+                    } else {
+                        android.widget.Toast.makeText(this, "上一次命令还在执行，等它结束再点运行",
+                                android.widget.Toast.LENGTH_SHORT).show();
+                    }
                 }
                 return;
             }
@@ -428,6 +456,7 @@ public class TerminalActivity extends ThemedActivity {
                 try {
                     pb = ProotRunner.terminal(this, initialProjectPath, initialRunCommand,
                             openEditorAfterRun ? NATIVE_INIT_OK_MARKER : null,
+                            zigVersionForSession(),
                             screen.getViewColumns(), screen.getViewRows());
                 } catch (IOException e) {
                     hostShell = true;
@@ -436,6 +465,7 @@ public class TerminalActivity extends ThemedActivity {
                 }
             }
             session = createSession(pb);
+            zvmInstalling = initialRunCommand != null && initialRunCommand.contains("zvm i");
             TerminalSessions.put(initialProjectPath, session);
             screen.attachSession(session);
             initialProjectPath = null;
@@ -443,6 +473,17 @@ public class TerminalActivity extends ThemedActivity {
         } catch (Exception e) {
             log("启动终端失败：" + e.getMessage());
         }
+    }
+
+    /** 当前会话对应项目的 Zig 版本（用于启动时自动 zvm use）；没有项目返回空串。 */
+    private String zigVersionForSession() {
+        if (editorProjectDir != null) return ProotRunner.zigVersionForProject(editorProjectDir);
+        String path = initialProjectPath;
+        if (path != null && path.startsWith("/root/projects/")) {
+            String name = path.substring("/root/projects/".length());
+            return ProotRunner.zigVersionForProject(new File(new File(getFilesDir(), "zig"), name));
+        }
+        return "";
     }
 
     private ProcessBuilder hostProcess() {
@@ -595,11 +636,13 @@ public class TerminalActivity extends ThemedActivity {
         @Override public void onTextChanged(@NonNull TerminalSession changedSession) {
             screen.onScreenUpdated();
             checkNativeInitDone();
+            if (zvmInstalling && isShellIdle()) zvmInstalling = false;
         }
 
         @Override public void onTitleChanged(@NonNull TerminalSession changedSession) { }
 
         @Override public void onSessionFinished(@NonNull TerminalSession finishedSession) {
+            zvmInstalling = false;
             if (!destroyed) log("\n[会话结束 code=" + finishedSession.getExitStatus() + "]");
         }
 

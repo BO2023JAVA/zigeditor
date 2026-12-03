@@ -19,7 +19,7 @@ import static org.junit.Assert.*;
 
 /**
  * tar.xz 解包验证（主机 JVM）：
- *  1) 正常包：文件数、内容、pkg.json 成员；
+ *  1) 正常包：文件数、内容、meta.json 成员；
  *  2) 截断 xz、非 xz 文件、xz 里不是 tar：必须报明确错误而不是静默成功；
  *  3) PackageManager 端到端安装一个 tar.xz 包；
  *  4) 可选真实 zig 包：-PzigXz=<zig-aarch64-linux-....tar.xz>，打印耗时与堆峰值。
@@ -45,11 +45,11 @@ public class ArchiveXzTest {
 
     @Test
     public void pkgJsonReadableFromXz() throws Exception {
-        String json = "{\"id\":\"zig-toolchain\",\"version\":\"0.17.0\",\"format\":\"tar.xz\",\"install\":\"unpack\"}";
+        String json = "{\"id\":\"demo-tool\",\"version\":\"0.1.0\",\"format\":\"tar.xz\",\"install\":\"unpack\"}";
         File xz = buildXzTar(tmp.newFolder("src2"),
-                new Entry("pkg.json", 0644, json.getBytes(StandardCharsets.UTF_8)),
-                new Entry("zig", 0755, "binary".getBytes(StandardCharsets.UTF_8)));
-        byte[] got = ArchiveExtractor.readMember(xz, "tar.xz", "pkg.json");
+                new Entry("meta.json", 0644, json.getBytes(StandardCharsets.UTF_8)),
+                new Entry("bundle/tool", 0755, "binary".getBytes(StandardCharsets.UTF_8)));
+        byte[] got = ArchiveExtractor.readMember(xz, "tar.xz", "meta.json");
         assertEquals(json, new String(got, StandardCharsets.UTF_8));
     }
 
@@ -94,13 +94,13 @@ public class ArchiveXzTest {
         meta.format = "tar.xz";
 
         File xz = buildXzTar(tmp.newFolder("src7"),
-                new Entry("zig-aarch64-linux-0.17.0/pkg.json", 0644, meta.toJson().toString().getBytes(StandardCharsets.UTF_8)),
-                new Entry("zig-aarch64-linux-0.17.0/zig", 0755, repeat("z", 4096)));
+                new Entry("meta.json", 0644, meta.toJson().toString().getBytes(StandardCharsets.UTF_8)),
+                new Entry("bundle/zig", 0755, repeat("z", 4096)));
         pm.install(meta, xz, null);
 
         assertTrue(pm.isInstalled("zig-toolchain", "0.17.0"));
-        File dir = pm.packageDir("zig-toolchain");
-        // 官方包带版本目录，安装后应被提升到根目录（ProotRunner 依赖 /opt/zig/zig）
+        // 标准包：可执行文件在 bundle/ 里
+        File dir = new File(pm.packageDir("zig-toolchain"), "bundle");
         assertTrue(new File(dir, "zig").isFile());
         assertEquals(4096, new File(dir, "zig").length());
     }

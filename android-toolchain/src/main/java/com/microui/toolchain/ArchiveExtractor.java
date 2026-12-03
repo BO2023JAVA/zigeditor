@@ -55,7 +55,7 @@ public final class ArchiveExtractor {
         if (!dest.exists() && !dest.mkdirs()) throw new IOException("无法创建目录: " + dest);
         String f = format == null ? "" : format.toLowerCase(Locale.US);
         if (f.endsWith("zip")) return extractZip(archive, dest, linker, r, listener);
-        return extractTar(archive, f.contains("xz"), dest, linker, r, listener);
+        return extractTar(archive, f, dest, linker, r, listener);
     }
 
     private static Result extractZip(File archive, File dest, Symlinker linker, Result r,
@@ -85,11 +85,12 @@ public final class ArchiveExtractor {
         return r;
     }
 
-    private static Result extractTar(File archive, boolean xz, File dest, Symlinker linker, Result r,
+    private static Result extractTar(File archive, String format, File dest, Symlinker linker, Result r,
                                      ExtractListener listener) throws IOException {
         long total = archive.length();
+        boolean xz = format.contains("xz");
         CountingInputStream counter = new CountingInputStream(new java.io.FileInputStream(archive));
-        try (InputStream in = openDecompressed(counter, xz)) {
+        try (InputStream in = openDecompressed(counter, format)) {
             byte[] hdr = new byte[512];
             byte[] buf = new byte[65536];
             String pendingLongName = null;
@@ -158,16 +159,19 @@ public final class ArchiveExtractor {
         } catch (XZIOException e) {
             throw xzError(e);
         } catch (java.io.EOFException e) {
-            throw new IOException((xz ? "xz" : "gz") + " 数据被截断（文件不完整或下载未完成）", e);
+            throw new IOException((xz ? "xz" : (format.contains("gz") ? "gz" : "tar"))
+                    + " 数据被截断（文件不完整或下载未完成）", e);
         }
         return r;
     }
 
-    /** 统一打开解压流：xz 走纯 Java 流式解码，gz 走 GZIPInputStream；两者都不整包驻留。 */
-    private static InputStream openDecompressed(InputStream raw, boolean xz) throws IOException {
-        return xz
-                ? new BufferedInputStream(new XZInputStream(raw, XZ_MEMORY_LIMIT_KIB), 65536)
-                : new BufferedInputStream(new GZIPInputStream(raw, 65536));
+    /** 统一打开解压流：xz 走纯 Java 流式解码，gz 走 GZIPInputStream，普通 tar 直读。 */
+    private static InputStream openDecompressed(InputStream raw, String format) throws IOException {
+        if (format.contains("xz"))
+            return new BufferedInputStream(new XZInputStream(raw, XZ_MEMORY_LIMIT_KIB), 65536);
+        if (format.contains("gz") || format.contains("tgz"))
+            return new BufferedInputStream(new GZIPInputStream(raw, 65536));
+        return new BufferedInputStream(raw, 65536);
     }
 
     private static IOException xzError(XZIOException e) {
@@ -199,7 +203,7 @@ public final class ArchiveExtractor {
         }
     }
 
-    /** 从包里只读取一个成员（如根目录的 pkg.json），用于本地导入识别。 */
+    /** 从包里只读取一个成员（如根目录的 meta.json），用于本地导入识别。 */
     public static byte[] readMember(File archive, String format, String member) throws IOException {
         if (format.endsWith("zip")) {
             try (ZipFile zip = new ZipFile(archive)) {
@@ -210,8 +214,9 @@ public final class ArchiveExtractor {
                 }
             }
         }
-        boolean xz = format != null && format.toLowerCase(Locale.US).contains("xz");
-        try (InputStream in = openDecompressed(new java.io.FileInputStream(archive), xz)) {
+        String f = format == null ? "" : format.toLowerCase(Locale.US);
+        boolean xz = f.contains("xz");
+        try (InputStream in = openDecompressed(new java.io.FileInputStream(archive), f)) {
             byte[] hdr = new byte[512];
             while (true) {
                 if (!readFully(in, hdr) || isZeroBlock(hdr)) break;
@@ -238,7 +243,8 @@ public final class ArchiveExtractor {
         } catch (XZIOException e) {
             throw xzError(e);
         } catch (java.io.EOFException e) {
-            throw new IOException((xz ? "xz" : "gz") + " 数据被截断（文件不完整或下载未完成）", e);
+            throw new IOException((xz ? "xz" : (f.contains("gz") ? "gz" : "tar"))
+                    + " 数据被截断（文件不完整或下载未完成）", e);
         }
         throw new IOException("包内缺少 " + member);
     }

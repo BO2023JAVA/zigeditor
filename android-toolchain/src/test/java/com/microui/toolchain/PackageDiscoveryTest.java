@@ -302,10 +302,10 @@ public class PackageDiscoveryTest {
             JSONObject meta = new JSONObject()
                     .put("schema", 1).put("id", id).put("version", version)
                     .put("format", "zip").put("install", "unpack");
-            zos.putNextEntry(new ZipEntry("pkg.json"));
+            zos.putNextEntry(new ZipEntry("meta.json"));
             zos.write(meta.toString().getBytes(StandardCharsets.UTF_8));
             zos.closeEntry();
-            zos.putNextEntry(new ZipEntry("payload.txt"));
+            zos.putNextEntry(new ZipEntry("bundle/payload.txt"));
             zos.write("hello".getBytes(StandardCharsets.UTF_8));
             zos.closeEntry();
         }

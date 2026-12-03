@@ -36,7 +36,9 @@ public final class AndroidToolchain {
         sb.append("proot: ").append(ProotRunner.prootExe(c).isFile() ? "ok" : "缺失").append('\n');
         sb.append("rootfs: ").append(ProotRunner.rootfs(c).exists() ? "ok" : "未安装")
                 .append("  ").append(ProotRunner.rootfs(c).getAbsolutePath()).append('\n');
-        sb.append("zig: ").append(new File(ProotRunner.zigDist(c), "zig").exists() ? "ok" : "未安装").append('\n');
+        sb.append("zvm: ").append(ProotRunner.zvmExe(c).isFile() ? "ok" : "未安装").append('\n');
+        String zig = ProotRunner.zigCurrentVersion(c);
+        sb.append("zig: ").append(zig.isEmpty() ? "未指定版本" : zig).append('\n');
         return sb.toString();
     }
 }

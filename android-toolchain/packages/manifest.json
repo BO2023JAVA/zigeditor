@@ -3,7 +3,7 @@
   "repo": {
     "name": "microui-android",
     "baseUrl": "https://github.com/<owner>/<repo>/releases/download/pkgs-v1/",
-    "notes": "占位地址：未配置前请用「本地导入」。下载地址也可在此改为任意自建仓库。"
+    "notes": "核心包索引（Ubuntu rootfs / zvm）；自定义包放进 pkgs/<id>/meta.json + bundle/ 后自动出现在包管理列表。"
   },
   "packages": [
     {
@@ -12,6 +12,7 @@
       "version": "24.04.5",
       "format": "tar.gz",
       "install": "unpack",
+      "core": true,
       "url": "ubuntu-runtime-24.04.5-arm64.tar.gz",
       "self_hosted": "",
       "discover": [
@@ -42,6 +43,7 @@
       "version": "24.04.5",
       "format": "tar.gz",
       "install": "unpack",
+      "core": true,
       "url": "ubuntu-runtime-24.04.5-amd64.tar.gz",
       "self_hosted": "",
       "discover": [
@@ -67,106 +69,38 @@
       "notes": "雷电等 x86_64 模拟器原生 proot 用的 rootfs（amd64 base）。仅 x86_64 设备可见。"
     },
     {
-      "id": "zig-0.15.2",
-      "name": "Zig 0.15.2 (aarch64-linux)",
-      "version": "0.15.2",
-      "format": "tar.xz",
+      "id": "zvm",
+      "name": "zvm (Zig 版本管理)",
+      "version": "0.9.6",
+      "format": "tar",
       "install": "unpack",
-      "url": "zig-aarch64-linux-0.15.2.tar.xz",
+      "core": true,
       "urls": [
-        "https://ziglang.org/download/0.15.2/zig-aarch64-linux-0.15.2.tar.xz",
-        "https://zig.mirror.mschae23.de/zig/0.15.2/zig-aarch64-linux-0.15.2.tar.xz"
+        "https://github.com/tristanisham/zvm/releases/download/v0.9.6/zvm-linux-arm64.tar",
+        "https://ghfast.top/https://github.com/tristanisham/zvm/releases/download/v0.9.6/zvm-linux-arm64.tar",
+        "https://gh-proxy.com/https://github.com/tristanisham/zvm/releases/download/v0.9.6/zvm-linux-arm64.tar",
+        "https://ghproxy.net/https://github.com/tristanisham/zvm/releases/download/v0.9.6/zvm-linux-arm64.tar"
       ],
-      "size": 49471996,
-      "sha256": "958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f",
       "depends": ["ubuntu-runtime"],
       "abi": "arm64-v8a",
-      "notes": "官方 aarch64-linux 包。包管理里折叠在「Zig 工具链」，装完自动设为当前版本。"
+      "notes": "装好后在终端用 zvm i 0.16.0 下载 Zig，zvm use 0.16.0 切换版本。"
     },
     {
-      "id": "zig-0.16.0",
-      "name": "Zig 0.16.0 (aarch64-linux)",
-      "version": "0.16.0",
-      "format": "tar.xz",
+      "id": "zvm-x64",
+      "name": "zvm (Zig 版本管理 x86_64)",
+      "version": "0.9.6",
+      "format": "tar",
       "install": "unpack",
-      "url": "zig-aarch64-linux-0.16.0.tar.xz",
+      "core": true,
       "urls": [
-        "https://ziglang.org/download/0.16.0/zig-aarch64-linux-0.16.0.tar.xz",
-        "https://zig.mirror.mschae23.de/zig/0.16.0/zig-aarch64-linux-0.16.0.tar.xz"
+        "https://github.com/tristanisham/zvm/releases/download/v0.9.6/zvm-linux-amd64.tar",
+        "https://ghfast.top/https://github.com/tristanisham/zvm/releases/download/v0.9.6/zvm-linux-amd64.tar",
+        "https://gh-proxy.com/https://github.com/tristanisham/zvm/releases/download/v0.9.6/zvm-linux-amd64.tar",
+        "https://ghproxy.net/https://github.com/tristanisham/zvm/releases/download/v0.9.6/zvm-linux-amd64.tar"
       ],
-      "size": 51211944,
-      "sha256": "ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17",
-      "depends": ["ubuntu-runtime"],
-      "abi": "arm64-v8a",
-      "notes": "官方 aarch64-linux 包。包管理里折叠在「Zig 工具链」，装完自动设为当前版本。"
-    },
-    {
-      "id": "zig-0.17.1",
-      "name": "Zig 0.17.1 (aarch64-linux)",
-      "version": "0.17.1",
-      "format": "tar.xz",
-      "install": "unpack",
-      "url": "zig-aarch64-linux-0.17.1.tar.xz",
-      "urls": [
-        "https://ziglang.org/download/0.17.1/zig-aarch64-linux-0.17.1.tar.xz",
-        "https://zig.mirror.mschae23.de/zig/0.17.1/zig-aarch64-linux-0.17.1.tar.xz"
-      ],
-      "size": 52977364,
-      "sha256": "a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795",
-      "depends": ["ubuntu-runtime"],
-      "abi": "arm64-v8a",
-      "notes": "官方 aarch64-linux 包。包管理里折叠在「Zig 工具链」，装完自动设为当前版本。"
-    },
-    {
-      "id": "zig-0.15.2-x64",
-      "name": "Zig 0.15.2 (x86_64-linux)",
-      "version": "0.15.2",
-      "format": "tar.xz",
-      "install": "unpack",
-      "url": "zig-x86_64-linux-0.15.2.tar.xz",
-      "urls": [
-        "https://ziglang.org/download/0.15.2/zig-x86_64-linux-0.15.2.tar.xz",
-        "https://zig.mirror.mschae23.de/zig/0.15.2/zig-x86_64-linux-0.15.2.tar.xz"
-      ],
-      "size": 53733924,
-      "sha256": "02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239",
       "depends": ["ubuntu-runtime-x64"],
       "abi": "x86_64",
-      "notes": "官方 x86_64-linux 包，供雷电等 x86_64 模拟器；装完自动设为当前版本。"
-    },
-    {
-      "id": "zig-0.16.0-x64",
-      "name": "Zig 0.16.0 (x86_64-linux)",
-      "version": "0.16.0",
-      "format": "tar.xz",
-      "install": "unpack",
-      "url": "zig-x86_64-linux-0.16.0.tar.xz",
-      "urls": [
-        "https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz",
-        "https://zig.mirror.mschae23.de/zig/0.16.0/zig-x86_64-linux-0.16.0.tar.xz"
-      ],
-      "size": 55478392,
-      "sha256": "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00",
-      "depends": ["ubuntu-runtime-x64"],
-      "abi": "x86_64",
-      "notes": "官方 x86_64-linux 包，供雷电等 x86_64 模拟器；装完自动设为当前版本。"
-    },
-    {
-      "id": "zig-0.17.1-x64",
-      "name": "Zig 0.17.1 (x86_64-linux)",
-      "version": "0.17.1",
-      "format": "tar.xz",
-      "install": "unpack",
-      "url": "zig-x86_64-linux-0.17.1.tar.xz",
-      "urls": [
-        "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz",
-        "https://zig.mirror.mschae23.de/zig/0.17.1/zig-x86_64-linux-0.17.1.tar.xz"
-      ],
-      "size": 57411036,
-      "sha256": "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a",
-      "depends": ["ubuntu-runtime-x64"],
-      "abi": "x86_64",
-      "notes": "官方 x86_64-linux 包，供雷电等 x86_64 模拟器；装完自动设为当前版本。"
+      "notes": "x86_64 模拟器专用；装好后终端里 zvm i 0.16.0 / zvm use 0.16.0。"
     }
   ]
 }
