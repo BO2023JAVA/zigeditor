@@ -11,11 +11,13 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.text.InputType;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -66,7 +68,7 @@ public class MainActivity extends ThemedActivity {
     private static final int REQ_NEW_ICON = 9002;
     private static final int REQ_IMPORT_PROJECT = 9003;
     private static final int REQ_IMPORT_KEYSTORE = 9004;
-    private static final int REQ_KEYSTORE_TREE = 9005;
+    private static final int REQ_EXPORT_KEYSTORE = 9005;
     /** 备份 zip 在系统下载目录下的子目录 */
     private static final String BACKUP_SUBDIR = "backups";
     /** 项目最后操作时间在 config.json 的 lastOpen 字段里存成可读格式。 */
@@ -97,8 +99,8 @@ public class MainActivity extends ThemedActivity {
     private File pendingIconDir;
     /** 正在等待「导入签名」文件选择结果的项目的目录 */
     private File pendingSignProject;
-    /** 正在等待「授权签名文件夹」结果的项目的目录 */
-    private File pendingTreeProject;
+    /** 正在等待「导出签名」目标位置的签名文件名 */
+    private String pendingExportName;
     /** 新建项目对话框里已选中的图标（为空表示用内置默认图标） */
     private Uri pendingNewIconUri;
     /** 新建项目对话框里的图标预览 */
@@ -782,95 +784,49 @@ public class MainActivity extends ThemedActivity {
 
     // ------------------------------------------------------- 签名设置
 
-    /** 长按项目 → 签名设置：管理 下载/Download/keystore 下的签名，并选择本项目使用哪一个。 */
+    /** 长按项目 → 签名设置：管理 keys/ 里的签名，并选择本项目使用哪一个。 */
     private void showSigningDialog(File dir) {
-        final List<String> names = KeystoreStore.list(this);
-        final String current = KeystoreStore.projectKeystore(dir);
-
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(16);
         box.setPadding(pad, dp(8), pad, 0);
 
         TextView tip = new TextView(this);
-        tip.setText("签名文件目录：" + KeystoreStore.displayDir() + "（仅「已验证」的可用）");
+        tip.setText("签名保存在应用私有目录 keys/（仅「已验证」的可用）；"
+                + "导入/导出默认使用 " + KeystoreStore.externalDirLabel());
         tip.setTextSize(12);
         box.addView(tip);
 
-        // Android 13+ 不给读其他应用放进下载目录的文件，需要用户授权一次文件夹才能列出来
-        if (KeystoreStore.treeUri(this) == null) {
-            TextView grant = new TextView(this);
-            grant.setText("授权访问签名文件夹，才能显示文件管理器放入的签名");
-            grant.setTextSize(13);
-            grant.setPadding(0, dp(6), 0, dp(2));
-            grant.setOnClickListener(v -> {
-                pendingTreeProject = dir;
-                Intent t = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-                if (Build.VERSION.SDK_INT >= 26) {
-                    t.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,
-                            Uri.parse("content://com.android.externalstorage.documents/document/"
-                                    + "primary%3A" + Environment.DIRECTORY_DOWNLOADS + "%2F"
-                                    + KeystoreStore.SUBDIR));
-                }
-                startActivityForResult(t, REQ_KEYSTORE_TREE);
-            });
-            box.addView(grant);
-        }
-
-        final RadioGroup group = new RadioGroup(this);
-        final RadioButton def = new RadioButton(this);
-        def.setId(View.generateViewId());
-        def.setText("内置调试签名（默认）");
-        group.addView(def);
-        if (current == null || !names.contains(current)) def.setChecked(true);
-        for (String n : names) {
-            RadioButton rb = new RadioButton(this);
-            rb.setId(View.generateViewId());
-            int status = KeystoreStore.status(this, n);
-            String suffix = status == KeystoreStore.STATUS_VERIFIED ? "（已验证）" : "（未验证）";
-            rb.setText(n + suffix + (n.equals(current) ? " · 当前" : ""));
-            group.addView(rb);
-            if (n.equals(current)) rb.setChecked(true);
-        }
+        final LinearLayout listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
 
         android.widget.ScrollView scroller = new android.widget.ScrollView(this);
-        scroller.addView(group);
+        scroller.addView(listBox);
         box.addView(scroller, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(180)));
 
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setPadding(0, dp(8), pad, 0);
+        actions.setPadding(0, dp(8), pad, dp(14));
         Button create = new Button(this);
         create.setText("新建");
         Button importBtn = new Button(this);
         importBtn.setText("导入");
-        Button delete = new Button(this);
-        delete.setText("删除");
+        Button close = new Button(this);
+        close.setText("关闭");
         actions.addView(create, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         actions.addView(importBtn, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        actions.addView(delete, new LinearLayout.LayoutParams(0,
+        actions.addView(close, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         box.addView(actions);
 
         final AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("签名设置")
                 .setView(box)
-                .setNegativeButton("关闭", null)
                 .create();
 
-        group.setOnCheckedChangeListener((g, checkedId) -> {
-            if (checkedId == def.getId()) {
-                applySigning(dir, null, dialog);
-            } else {
-                int index = group.indexOfChild(g.findViewById(checkedId)) - 1;
-                if (index >= 0 && index < names.size()) {
-                    applySigning(dir, names.get(index), dialog);
-                }
-            }
-        });
         create.setOnClickListener(v -> {
             dialog.dismiss();
             showCreateKeystoreDialog(dir);
@@ -880,29 +836,101 @@ public class MainActivity extends ThemedActivity {
             dialog.dismiss();
             pickKeystoreFile();
         });
-        delete.setOnClickListener(v -> {
-            // 先关掉列表再走删除流程，删完重新打开时内容才是最新的
-            dialog.dismiss();
-            showDeleteKeystoreDialog(dir);
-        });
+        close.setOnClickListener(v -> dialog.dismiss());
+
+        renderSigningRows(dir, listBox, dialog);
         dialog.show();
     }
 
-    /** 选中某个签名后写进项目配置；没有保存过口令时先让用户输入并校验。 */
-    private void applySigning(File dir, String name, AlertDialog dialog) {
+    /**
+     * 重建签名列表：每项带选择按钮，行尾是导出/删除图标。
+     * 选中签名只写配置并原地刷新，不关闭弹窗，方便继续改选。
+     */
+    private void renderSigningRows(final File dir, final LinearLayout listBox,
+                                   final AlertDialog dialog) {
+        listBox.removeAllViews();
+        final List<String> names = KeystoreStore.list(this);
+        final String current = KeystoreStore.projectKeystore(dir);
+        final boolean currentExists = current != null && names.contains(current);
+
+        // 这里不用 RadioGroup：单选按钮外包了一层行布局（放导出/删除图标），
+        // RadioGroup 只管理直接子级，嵌套后无法互斥。选中后统一重建列表来保证唯一选中。
+        final LinearLayout group = new LinearLayout(this);
+        group.setOrientation(LinearLayout.VERTICAL);
+        final Runnable rerender = () -> listBox.post(() ->
+                renderSigningRows(dir, listBox, dialog));
+
+        RadioButton def = new RadioButton(this);
+        def.setText("内置调试签名（默认）");
+        def.setChecked(!currentExists);
+        def.setOnClickListener(v -> applySigning(dir, null, dialog, rerender));
+        group.addView(def, rowParams());
+
+        for (String n : names) {
+            final String name = n;
+            int status = KeystoreStore.status(this, n);
+            String suffix = status == KeystoreStore.STATUS_VERIFIED ? "（已验证）" : "（未验证）";
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+
+            RadioButton rb = new RadioButton(this);
+            rb.setText(name + suffix + (name.equals(current) ? " · 当前" : ""));
+            rb.setChecked(name.equals(current));
+            rb.setOnClickListener(v -> applySigning(dir, name, dialog, rerender));
+            row.addView(rb, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            row.addView(iconButton(R.drawable.ic_keystore_export,
+                    ThemeSettings.color(this, R.attr.palette_on_surface_variant),
+                    v -> confirmExportKeystore(name)));
+            row.addView(iconButton(R.drawable.ic_keystore_delete,
+                    ThemeSettings.color(this, R.attr.palette_error),
+                    v -> confirmDeleteKeystore(dir, name, listBox, dialog)));
+            group.addView(row, rowParams());
+        }
+
+        listBox.addView(group);
+    }
+
+    private LinearLayout.LayoutParams rowParams() {
+        return new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+    }
+
+    private ImageButton iconButton(int res, int tint, View.OnClickListener click) {
+        ImageButton b = new ImageButton(this);
+        b.setImageResource(res);
+        b.setColorFilter(tint);
+        b.setPadding(dp(8), dp(8), dp(8), dp(8));
+        TypedValue tv = new TypedValue();
+        if (getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless,
+                tv, true)) {
+            b.setBackgroundResource(tv.resourceId);
+        } else {
+            b.setBackgroundResource(android.R.color.transparent);
+        }
+        b.setLayoutParams(new LinearLayout.LayoutParams(dp(40), dp(40)));
+        b.setOnClickListener(click);
+        return b;
+    }
+
+    /** 选中某个签名后写进项目配置；弹窗保持打开，方便继续改选。 */
+    private void applySigning(File dir, String name, AlertDialog dialog, Runnable rerender) {
         try {
             if (name == null) {
                 KeystoreStore.setProjectKeystore(dir, null);
                 touchProject(dir);
                 refresh();
-                dialog.dismiss();
+                rerender.run();
                 Toast.makeText(this, "已改用内置调试签名", Toast.LENGTH_SHORT).show();
                 return;
             }
-            // 目录里被外部拷进来的文件：读不到就明确告知走导入，不白输密码
+            // 读不到就明确告知走导入，不白输密码
             int status = KeystoreStore.status(this, name);
             if (status == KeystoreStore.STATUS_UNREADABLE) {
-                dialog.dismiss();
+                rerender.run();
                 Toast.makeText(this, "无法读取 " + name + "，请用「导入」选择它并验证密码",
                         Toast.LENGTH_LONG).show();
                 return;
@@ -911,15 +939,17 @@ public class MainActivity extends ThemedActivity {
                 KeystoreStore.setProjectKeystore(dir, name);
                 touchProject(dir);
                 refresh();
-                dialog.dismiss();
+                rerender.run();
                 Toast.makeText(this, "已设置签名：" + name + "，重新编译安装后生效",
                         Toast.LENGTH_LONG).show();
                 return;
             }
         } catch (Exception e) {
+            rerender.run();
             Toast.makeText(this, "保存失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
             return;
         }
+        // 未验证的签名需要先补口令，这一层会盖在列表上
         dialog.dismiss();
         showKeystoreSecretDialog(dir, name, null, false);
     }
@@ -957,13 +987,13 @@ public class MainActivity extends ThemedActivity {
                             byte[] bytes = data != null ? data : KeystoreStore.read(this, fileName);
                             com.microui.toolchain.ApkSignerV2.KeyEntry ke =
                                     KeystoreStore.verify(bytes, a, p, kp);
-                            // 文件本来就在 keystore 里：只记口令，不再复制，避免同名被改名
+                            // 导入统一复制进 keys/；同名时先确认是否覆盖
                             final byte[] toSave = copy ? bytes : null;
                             runOnUiThread(() -> {
                                 if (toSave != null && KeystoreStore.exists(this, fileName)) {
                                     new AlertDialog.Builder(this)
                                             .setTitle("覆盖签名")
-                                            .setMessage("keystore 里已有 " + fileName
+                                            .setMessage("keys 里已有 " + fileName
                                                     + "，要用导入的文件覆盖吗？")
                                             .setPositiveButton("覆盖", (x, y) ->
                                                     commitKeystore(dir, fileName, toSave, ke, p, kp))
@@ -1137,7 +1167,7 @@ public class MainActivity extends ThemedActivity {
                     if (KeystoreStore.exists(this, fileName)) {
                         new AlertDialog.Builder(this)
                                 .setTitle("覆盖签名")
-                                .setMessage("keystore 里已有 " + fileName
+                                .setMessage("keys 里已有 " + fileName
                                         + "，覆盖后会重新生成，旧证书和口令将失效。")
                                 .setPositiveButton("覆盖", (x, y) -> startCreate.run())
                                 .setNegativeButton("取消", null)
@@ -1150,46 +1180,58 @@ public class MainActivity extends ThemedActivity {
                 .show();
     }
 
-    /** 删除签名文件：选一个 → 二次确认 → 删除文件与保存在应用里的口令。 */
-    private void showDeleteKeystoreDialog(File dir) {
-        final List<String> names = KeystoreStore.list(this);
-        if (names.isEmpty()) {
-            Toast.makeText(this, KeystoreStore.displayDir() + " 里还没有签名文件",
-                    Toast.LENGTH_LONG).show();
-            showSigningDialog(dir);
-            return;
-        }
+    /** 行尾删除图标：二次确认后删除该签名，并原地刷新列表。 */
+    private void confirmDeleteKeystore(File dir, String name, LinearLayout listBox,
+                                       AlertDialog dialog) {
         new AlertDialog.Builder(this)
                 .setTitle("删除签名")
-                .setItems(names.toArray(new String[0]), (d, which) -> {
-                    final String name = names.get(which);
-                    new AlertDialog.Builder(this)
-                            .setTitle("删除签名")
-                            .setMessage("确定删除 " + name + "？\n" + KeystoreStore.displayDir()
-                                    + "/" + name + "\n（已使用它的项目会退回内置调试签名）")
-                            .setPositiveButton("删除", (dd, ww) -> {
-                                try {
-                                    KeystoreStore.delete(this, name);
-                                    KeystoreStore.forgetMeta(this, name);
-                                    // 当前项目正在用它时立即退回内置调试签名
-                                    if (name.equals(KeystoreStore.projectKeystore(dir))) {
-                                        KeystoreStore.setProjectKeystore(dir, null);
-                                        touchProject(dir);
-                                        refresh();
-                                    }
-                                    Toast.makeText(this, "已删除 " + name,
-                                            Toast.LENGTH_SHORT).show();
-                                } catch (Exception e) {
-                                    Toast.makeText(this, "删除失败：" + e.getMessage(),
-                                            Toast.LENGTH_LONG).show();
-                                }
-                                showSigningDialog(dir);
-                            })
-                            .setNegativeButton("取消", (dd, ww) -> showSigningDialog(dir))
-                            .show();
+                .setMessage("确定删除 keys/" + name + "？\n（已使用它的项目会退回内置调试签名）")
+                .setPositiveButton("删除", (d, w) -> {
+                    try {
+                        KeystoreStore.delete(this, name);
+                        KeystoreStore.forgetMeta(this, name);
+                        // 当前项目正在用它时立即退回内置调试签名
+                        if (name.equals(KeystoreStore.projectKeystore(dir))) {
+                            KeystoreStore.setProjectKeystore(dir, null);
+                            touchProject(dir);
+                            refresh();
+                        }
+                        Toast.makeText(this, "已删除 " + name, Toast.LENGTH_SHORT).show();
+                    } catch (Exception e) {
+                        Toast.makeText(this, "删除失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+                    }
+                    renderSigningRows(dir, listBox, dialog);
                 })
-                .setNegativeButton("取消", (d, w) -> showSigningDialog(dir))
+                .setNegativeButton("取消", null)
                 .show();
+    }
+
+    /** 行尾导出图标：二次确认后打开保存选择器（默认 下载/Download/keystore）。 */
+    private void confirmExportKeystore(String name) {
+        new AlertDialog.Builder(this)
+                .setTitle("导出签名")
+                .setMessage("导出 " + name + " 到 " + KeystoreStore.externalDirLabel() + "？")
+                .setPositiveButton("导出", (d, w) -> exportKeystore(name))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void exportKeystore(String name) {
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_TITLE, name);
+        if (Build.VERSION.SDK_INT >= 26) {
+            i.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,
+                    KeystoreStore.externalDirUri());
+        }
+        pendingExportName = name;
+        try {
+            startActivityForResult(Intent.createChooser(i, "导出签名到"), REQ_EXPORT_KEYSTORE);
+        } catch (Exception e) {
+            pendingExportName = null;
+            Toast.makeText(this, "无法打开文件选择器：" + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
     }
 
     private void pickKeystoreFile() {
@@ -1198,9 +1240,7 @@ public class MainActivity extends ThemedActivity {
         i.setType("*/*");
         if (Build.VERSION.SDK_INT >= 26) {
             i.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,
-                    Uri.parse("content://com.android.externalstorage.documents/document/"
-                            + "primary%3A" + Environment.DIRECTORY_DOWNLOADS + "%2F"
-                            + KeystoreStore.SUBDIR));
+                    KeystoreStore.externalDirUri());
         }
         try {
             startActivityForResult(Intent.createChooser(i, "选择签名文件（.jks/.p12）"),
@@ -1230,17 +1270,6 @@ public class MainActivity extends ThemedActivity {
             name = name + ".jks";
         }
         return name;
-    }
-
-    /** 选中的文件是否就在 下载/Download/keystore 里（是的话不再复制一份）。 */
-    private boolean isInKeystoreDocument(Uri uri) {
-        try {
-            String id = android.provider.DocumentsContract.getDocumentId(uri)
-                    .toLowerCase(Locale.US);
-            return id.startsWith("primary:download/" + KeystoreStore.SUBDIR + "/");
-        } catch (Exception e) {
-            return false;
-        }
     }
 
     private static String guessAlias(String fileName) {
@@ -1743,45 +1772,28 @@ public class MainActivity extends ThemedActivity {
                 if (in == null) throw new IOException("无法读取所选文件");
                 byte[] bytes = readAll(in);
                 if (bytes.length < 100) throw new IOException("文件太小，不是有效的签名文件");
-                // 选的就是 keystore 里的文件：原位使用，不再复制（否则会被系统改名）
-                showKeystoreSecretDialog(dir, keystoreFileName(uri), bytes,
-                        !isInKeystoreDocument(uri));
+                // 统一复制进应用私有 keys/，不再直接使用外部文件
+                showKeystoreSecretDialog(dir, keystoreFileName(uri), bytes, true);
             } catch (Exception e) {
                 Toast.makeText(this, "导入失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
             }
             return;
         }
-        // 授权签名文件夹：之后就能列出/读取文件管理器放进来的签名
-        if (requestCode == REQ_KEYSTORE_TREE) {
-            File dir = pendingTreeProject;
-            pendingTreeProject = null;
-            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
-                if (dir != null) showSigningDialog(dir);
+        // 导出签名：把 keys/ 里的文件写到用户选定的位置（默认 下载/Download/keystore）
+        if (requestCode == REQ_EXPORT_KEYSTORE) {
+            String name = pendingExportName;
+            pendingExportName = null;
+            if (resultCode != RESULT_OK || data == null || data.getData() == null || name == null) {
                 return;
             }
-            Uri tree = data.getData();
-            String treeId = android.provider.DocumentsContract.getTreeDocumentId(tree)
-                    .toLowerCase(Locale.US);
-            if (!treeId.contains("download/" + KeystoreStore.SUBDIR)) {
-                Toast.makeText(this, "请选择 " + KeystoreStore.displayDir() + " 文件夹",
-                        Toast.LENGTH_LONG).show();
-                if (dir != null) showSigningDialog(dir);
-                return;
-            }
-            try {
-                getContentResolver().takePersistableUriPermission(tree,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            try (java.io.OutputStream out =
+                         getContentResolver().openOutputStream(data.getData(), "wt")) {
+                if (out == null) throw new IOException("无法写入所选位置");
+                out.write(KeystoreStore.read(this, name));
+                Toast.makeText(this, "已导出 " + name, Toast.LENGTH_LONG).show();
             } catch (Exception e) {
-                try {
-                    getContentResolver().takePersistableUriPermission(tree,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                } catch (Exception ignored) {
-                    Toast.makeText(this, "无法保存文件夹授权", Toast.LENGTH_LONG).show();
-                }
+                Toast.makeText(this, "导出失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
             }
-            KeystoreStore.setTreeUri(this, tree);
-            if (dir != null) showSigningDialog(dir);
             return;
         }
         // 新建对话框里选的图标：只更新预览，创建时再落盘

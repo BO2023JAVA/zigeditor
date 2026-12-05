@@ -23,12 +23,13 @@ import java.nio.file.Files;
  *   模板 APK → Repacker 替换 lib/arm64-v8a/libmicrozig.so（16KB 对齐）
  *            → apksig v2/v3 签名 → PackageInstaller 安装。
  *
- * 签名密钥：优先用 assets 内置的调试密钥（microui-debug.p12，仅 PoC 用），
- * 未内置时在 filesDir 下生成一个空占位并提示调用方替换。
+ * 签名密钥：优先用 assets 内置的调试密钥（microui-debug.jks，仅 PoC 用）。
+ * 用 JKS 而不是 PKCS12：新版 keytool 生成的 .p12 默认带 HmacSHA256 MAC，
+ * Android 平台的 PKCS12 实现读不了（No installed provider supports this key）。
  */
 public final class BuildPipeline {
 
-    public static final String DEBUG_KEY_ASSET = "microui-debug.p12";
+    public static final String DEBUG_KEY_ASSET = "microui-debug.jks";
     public static final char[] DEBUG_KEY_PASS = "microui".toCharArray();
 
     public interface Listener {
@@ -194,17 +195,17 @@ public final class BuildPipeline {
     }
 
     private static ApkSignerV2.KeyEntry loadDebugKey(Context c) throws Exception {
-        File p12 = new File(new File(c.getFilesDir(), "microui"), DEBUG_KEY_ASSET);
-        if (!p12.isFile()) {
-            p12.getParentFile().mkdirs();
+        File jks = new File(new File(c.getFilesDir(), "microui"), DEBUG_KEY_ASSET);
+        if (!jks.isFile()) {
+            jks.getParentFile().mkdirs();
             try (InputStream in = c.getAssets().open(DEBUG_KEY_ASSET);
-                 FileOutputStream out = new FileOutputStream(p12)) {
+                 FileOutputStream out = new FileOutputStream(jks)) {
                 byte[] buf = new byte[4096];
                 int n;
                 while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
             }
         }
-        if (p12.length() < 100) throw new IOException("内置调试签名密钥缺失（assets/" + DEBUG_KEY_ASSET + "）");
-        return ApkSignerV2.loadPkcs12(p12, DEBUG_KEY_PASS);
+        if (jks.length() < 100) throw new IOException("内置调试签名密钥缺失（assets/" + DEBUG_KEY_ASSET + "）");
+        return JksKeyStore.read(Files.readAllBytes(jks.toPath()), DEBUG_KEY_PASS, null, DEBUG_KEY_PASS);
     }
 }

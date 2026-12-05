@@ -54,7 +54,19 @@ public final class ApkSignerV2 {
     public static KeyEntry loadPkcs12(InputStream in, char[] storePass, String alias,
                                       char[] keyPass) throws Exception {
         KeyStore ks = KeyStore.getInstance("PKCS12");
-        ks.load(in, storePass);
+        try {
+            ks.load(in, storePass);
+        } catch (IOException e) {
+            // 新版 keytool 默认用 HmacSHA256 作为 PKCS12 的 MAC，Android 平台读不了，
+            // 原始异常是 “error constructing MAC ... PKCS12Key”，这里换成能看懂的提示。
+            String msg = e.getMessage() == null ? "" : e.getMessage();
+            if (msg.contains("error constructing MAC")
+                    || (e.getCause() instanceof java.security.InvalidKeyException)) {
+                throw new IOException("该签名文件使用了新版 PKCS12 加密（HmacSHA256），"
+                        + "当前系统不支持；请转成 .jks 或在本应用里「新建」签名", e);
+            }
+            throw e;
+        }
         String use = alias;
         if (use == null || use.isEmpty() || !ks.containsAlias(use)) {
             if (use != null && !use.isEmpty()) throw new IOException("签名别名不存在：" + use);
