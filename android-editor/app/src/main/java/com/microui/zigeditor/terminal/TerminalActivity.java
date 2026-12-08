@@ -11,15 +11,20 @@ import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Looper;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.ArrayAdapter;
+import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.SeekBar;
 import android.widget.Spinner;
 import android.widget.TextView;
@@ -169,6 +174,7 @@ public class TerminalActivity extends ThemedActivity {
             }
         }
 
+        findViewById(com.microui.zigeditor.R.id.terminal_cmds).setOnClickListener(v -> showCommandBook());
         findViewById(com.microui.zigeditor.R.id.terminal_env_help).setOnClickListener(v -> showEnvDetails());
         findViewById(com.microui.zigeditor.R.id.terminal_settings).setOnClickListener(v -> showTerminalSettings());
         setupKeyBar();
@@ -432,6 +438,226 @@ public class TerminalActivity extends ThemedActivity {
                 .show();
     }
 
+    // ------------------------------------------------------------- 命令手册
+
+    /** 命令手册弹窗：Bash / Zig 两个分页，顶部可按命令或说明搜索。 */
+    private void showCommandBook() {
+        final int onSurface = com.microui.zigeditor.ThemeSettings.color(this,
+                com.microui.zigeditor.R.attr.palette_on_surface);
+        final int onVariant = com.microui.zigeditor.ThemeSettings.color(this,
+                com.microui.zigeditor.R.attr.palette_on_surface_variant);
+        final int primary = com.microui.zigeditor.ThemeSettings.color(this,
+                com.microui.zigeditor.R.attr.palette_primary);
+        final int primaryContainer = com.microui.zigeditor.ThemeSettings.color(this,
+                com.microui.zigeditor.R.attr.palette_primary_container);
+        final int onPrimaryContainer = com.microui.zigeditor.ThemeSettings.color(this,
+                com.microui.zigeditor.R.attr.palette_on_primary_container);
+        final int surfaceHigh = com.microui.zigeditor.ThemeSettings.color(this,
+                com.microui.zigeditor.R.attr.palette_surface_container_high);
+        final int outline = com.microui.zigeditor.ThemeSettings.color(this,
+                com.microui.zigeditor.R.attr.palette_outline_variant);
+        final int surface = com.microui.zigeditor.ThemeSettings.color(this,
+                com.microui.zigeditor.R.attr.palette_surface);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(10), dp(16), 0);
+
+        // 搜索框：圆角胶囊 + 放大镜图标
+        final EditText search = new EditText(this);
+        search.setHint("搜索命令或说明，如 压缩 / tar / build");
+        search.setHintTextColor((onVariant & 0x00FFFFFF) | 0x99000000);
+        search.setTextColor(onSurface);
+        search.setTextSize(14);
+        search.setSingleLine(true);
+        search.setMinHeight(dp(40));
+        search.setBackground(roundRect(surfaceHigh, 22, 0));
+        search.setPadding(dp(14), dp(9), dp(14), dp(9));
+        search.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                com.microui.zigeditor.R.drawable.ic_search, 0, 0, 0);
+        search.setCompoundDrawablePadding(dp(8));
+        search.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(onVariant));
+        root.addView(search);
+
+        // 分页胶囊 + 右侧条数
+        final TextView bashTab = tabView("Bash 常用");
+        final TextView zigTab = tabView("Zig");
+        final TextView count = new TextView(this);
+        count.setTextSize(12);
+        count.setTextColor(onVariant);
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setOrientation(LinearLayout.HORIZONTAL);
+        tabs.setGravity(Gravity.CENTER_VERTICAL);
+        tabs.setPadding(0, dp(10), 0, dp(6));
+        tabs.addView(bashTab);
+        LinearLayout.LayoutParams zigLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        zigLp.leftMargin = dp(8);
+        tabs.addView(zigTab, zigLp);
+        LinearLayout.LayoutParams countLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        count.setGravity(Gravity.END);
+        tabs.addView(count, countLp);
+        root.addView(tabs);
+
+        // 列表 + 空状态
+        final ListView list = new ListView(this);
+        list.setDivider(new android.graphics.drawable.ColorDrawable(0));
+        list.setDividerHeight(dp(8));
+        list.setClipToPadding(false);
+        list.setPadding(0, dp(2), 0, dp(8));
+        final TextView empty = new TextView(this);
+        empty.setText("没有找到匹配的命令");
+        empty.setTextSize(14);
+        empty.setTextColor((onVariant & 0x00FFFFFF) | 0x99000000);
+        empty.setGravity(Gravity.CENTER);
+        empty.setPadding(0, dp(40), 0, dp(40));
+        android.widget.FrameLayout listWrap = new android.widget.FrameLayout(this);
+        listWrap.addView(list, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        listWrap.addView(empty, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        list.setEmptyView(empty);
+        root.addView(listWrap, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        final List<CommandBook.Entry> bash = CommandBook.bash();
+        final List<CommandBook.Entry> zig = CommandBook.zig();
+        final CommandAdapter adapter = new CommandAdapter(primary, onVariant, outline, surface);
+        list.setAdapter(adapter);
+
+        final int[] tab = {0};
+        final Runnable apply = () -> {
+            String q = search.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
+            List<CommandBook.Entry> src = tab[0] == 0 ? bash : zig;
+            List<CommandBook.Entry> out = new java.util.ArrayList<>();
+            for (CommandBook.Entry e : src) {
+                if (q.isEmpty()
+                        || e.name.toLowerCase(java.util.Locale.ROOT).contains(q)
+                        || e.desc.toLowerCase(java.util.Locale.ROOT).contains(q)) {
+                    out.add(e);
+                }
+            }
+            adapter.setData(out);
+            count.setText(out.size() + " 条");
+            styleTab(bashTab, tab[0] == 0, primaryContainer, onPrimaryContainer, onVariant);
+            styleTab(zigTab, tab[0] == 1, primaryContainer, onPrimaryContainer, onVariant);
+        };
+
+        android.view.View.OnClickListener switchTab = v -> {
+            tab[0] = v == zigTab ? 1 : 0;
+            list.setSelection(0);
+            apply.run();
+        };
+        bashTab.setOnClickListener(switchTab);
+        zigTab.setOnClickListener(switchTab);
+
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                apply.run();
+            }
+            @Override public void afterTextChanged(Editable s) { }
+        });
+        apply.run();
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("命令手册")
+                .setView(root)
+                .setNegativeButton("关闭", null)
+                .create();
+        dialog.show();
+        if (dialog.getWindow() != null) {
+            int w = (int) (getResources().getDisplayMetrics().widthPixels * 0.94f);
+            int h = (int) (getResources().getDisplayMetrics().heightPixels * 0.78f);
+            dialog.getWindow().setLayout(w, h);
+            dialog.getWindow().setSoftInputMode(
+                    android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
+    }
+
+    /** 分页胶囊：选中时主色容器底 + 深色字并加粗。 */
+    private void styleTab(TextView tv, boolean selected, int selectedBg, int selectedText,
+                          int normalText) {
+        tv.setBackground(selected ? roundRect(selectedBg, 18, 0) : null);
+        tv.setTextColor(selected ? selectedText : normalText);
+        tv.setTypeface(null, selected ? android.graphics.Typeface.BOLD
+                : android.graphics.Typeface.NORMAL);
+    }
+
+    /** 命令手册的分页文字。 */
+    private TextView tabView(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(14);
+        tv.setPadding(dp(16), dp(7), dp(16), dp(7));
+        return tv;
+    }
+
+    /** 圆角矩形背景；strokeColor 传 0 表示不要描边。 */
+    private android.graphics.drawable.GradientDrawable roundRect(int color, int radiusDp,
+                                                                 int strokeColor) {
+        android.graphics.drawable.GradientDrawable d =
+                new android.graphics.drawable.GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(dp(radiusDp));
+        if (strokeColor != 0) d.setStroke(dp(1), strokeColor);
+        return d;
+    }
+
+    /** 命令手册列表项：卡片里第一行命令写法，第二行灰色说明。 */
+    private final class CommandAdapter extends BaseAdapter {
+        private final int colorName;
+        private final int colorDesc;
+        private final int outline;
+        private final int card;
+        private List<CommandBook.Entry> data = new java.util.ArrayList<>();
+
+        CommandAdapter(int colorName, int colorDesc, int outline, int card) {
+            this.colorName = colorName;
+            this.colorDesc = colorDesc;
+            this.outline = outline;
+            this.card = card;
+        }
+
+        void setData(List<CommandBook.Entry> list) {
+            data = list;
+            notifyDataSetChanged();
+        }
+
+        @Override public int getCount() { return data.size(); }
+        @Override public Object getItem(int position) { return data.get(position); }
+        @Override public long getItemId(int position) { return position; }
+
+        @Override public android.view.View getView(int position, android.view.View convertView,
+                                                   ViewGroup parent) {
+            LinearLayout row = new LinearLayout(TerminalActivity.this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(dp(14), dp(10), dp(14), dp(10));
+            row.setBackground(roundRect(card, 14, outline));
+            CommandBook.Entry e = data.get(position);
+            TextView name = new TextView(TerminalActivity.this);
+            name.setText(e.name);
+            name.setTextSize(15);
+            name.setTypeface(android.graphics.Typeface.MONOSPACE,
+                    android.graphics.Typeface.BOLD);
+            name.setTextColor(colorName);
+            TextView desc = new TextView(TerminalActivity.this);
+            desc.setText(e.desc);
+            desc.setTextSize(13);
+            desc.setTextColor(colorDesc);
+            desc.setLineSpacing(dp(2), 1f);
+            LinearLayout.LayoutParams descLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            descLp.topMargin = dp(3);
+            row.addView(name);
+            row.addView(desc, descLp);
+            return row;
+        }
+    }
+
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
@@ -690,20 +916,38 @@ public class TerminalActivity extends ThemedActivity {
     /** 设置弹窗：字号 + 底部功能键（增删改，全部存本地）。 */
     private void showTerminalSettings() {
         final List<TerminalKeys.Key> keys = TerminalKeys.load(this);
-        final int onSurface = com.microui.zigeditor.ThemeSettings.color(this,
-                com.microui.zigeditor.R.attr.palette_on_surface);
-        final int onVariant = com.microui.zigeditor.ThemeSettings.color(this,
-                com.microui.zigeditor.R.attr.palette_on_surface_variant);
+        final int onSurface = themeColor(com.microui.zigeditor.R.attr.palette_on_surface);
+        final int primary = themeColor(com.microui.zigeditor.R.attr.palette_primary);
+        final int surface = themeColor(com.microui.zigeditor.R.attr.palette_surface);
+        final int outline = themeColor(com.microui.zigeditor.R.attr.palette_outline_variant);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(20), dp(8), dp(20), dp(8));
+        root.setPadding(dp(12), dp(4), dp(12), dp(8));
 
-        TextView fontLabel = new TextView(this);
-        fontLabel.setText("字体大小：" + Math.round(fontSizeSp) + " sp");
-        fontLabel.setTextSize(15);
-        fontLabel.setTextColor(onSurface);
-        root.addView(fontLabel);
+        // 字体大小卡片
+        LinearLayout fontCard = new LinearLayout(this);
+        fontCard.setOrientation(LinearLayout.VERTICAL);
+        fontCard.setBackground(roundRect(surface, 16, outline));
+        fontCard.setPadding(dp(16), dp(12), dp(16), dp(6));
+
+        LinearLayout fontTitle = new LinearLayout(this);
+        fontTitle.setOrientation(LinearLayout.HORIZONTAL);
+        fontTitle.setGravity(Gravity.CENTER_VERTICAL);
+        TextView fontName = new TextView(this);
+        fontName.setText("字体大小");
+        fontName.setTextSize(15);
+        fontName.setTextColor(onSurface);
+        final TextView fontValue = new TextView(this);
+        fontValue.setTextSize(15);
+        fontValue.setTypeface(null, android.graphics.Typeface.BOLD);
+        fontValue.setTextColor(primary);
+        fontValue.setGravity(Gravity.END);
+        fontValue.setText(Math.round(fontSizeSp) + " sp");
+        fontTitle.addView(fontName, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        fontTitle.addView(fontValue);
+        fontCard.addView(fontTitle);
 
         SeekBar seek = new SeekBar(this);
         seek.setMax(22);            // 10–32sp
@@ -713,71 +957,94 @@ public class TerminalActivity extends ThemedActivity {
                 fontSizeSp = 10 + progress;
                 applyFontSize();
                 TerminalKeys.setFontSp(TerminalActivity.this, fontSizeSp);
-                fontLabel.setText("字体大小：" + Math.round(fontSizeSp) + " sp");
+                fontValue.setText(Math.round(fontSizeSp) + " sp");
             }
             @Override public void onStartTrackingTouch(SeekBar bar) { }
             @Override public void onStopTrackingTouch(SeekBar bar) { }
         });
-        root.addView(seek);
+        fontCard.addView(seek);
+        LinearLayout.LayoutParams fontLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        fontLp.bottomMargin = dp(2);
+        root.addView(fontCard, fontLp);
 
-        TextView keyTitle = new TextView(this);
-        keyTitle.setText("底部功能键（点一行编辑）");
-        keyTitle.setTextSize(15);
-        keyTitle.setTextColor(onSurface);
-        keyTitle.setPadding(0, dp(12), 0, dp(4));
-        root.addView(keyTitle);
-
+        // 功能键标题 + 添加
         final LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
-        root.addView(list);
 
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout keyHeader = new LinearLayout(this);
+        keyHeader.setOrientation(LinearLayout.HORIZONTAL);
+        keyHeader.setGravity(Gravity.CENTER_VERTICAL);
+        keyHeader.setPadding(dp(6), dp(10), 0, dp(2));
+        TextView keyTitle = new TextView(this);
+        keyTitle.setText("底部功能键");
+        keyTitle.setTextSize(13);
+        keyTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+        keyTitle.setTextColor(primary);
+        keyHeader.addView(keyTitle, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         Button add = new Button(this, null, android.R.attr.borderlessButtonStyle);
         add.setAllCaps(false);
-        add.setText("＋ 添加功能键");
-        add.setTextColor(com.microui.zigeditor.ThemeSettings.color(this,
-                com.microui.zigeditor.R.attr.palette_primary));
-        add.setOnClickListener(v -> showKeyEditor(keys, -1, list, onSurface, onVariant));
-        actions.addView(add);
+        add.setText("＋ 添加");
+        add.setTextSize(13);
+        add.setTextColor(primary);
+        add.setMinWidth(0);
+        add.setMinimumWidth(0);
+        add.setOnClickListener(v -> showKeyEditor(keys, -1, list));
+        keyHeader.addView(add);
+        root.addView(keyHeader);
+        root.addView(list);
 
-        Button reset = new Button(this, null, android.R.attr.borderlessButtonStyle);
-        reset.setAllCaps(false);
-        reset.setText("恢复默认");
-        reset.setTextColor(onVariant);
-        reset.setOnClickListener(v -> new AlertDialog.Builder(this)
-                .setMessage("把底部功能键恢复成默认的两行键位（ESC/Run//…）？")
-                .setPositiveButton("恢复", (d, w) -> {
-                    keys.clear();
-                    keys.addAll(TerminalKeys.defaults());
-                    TerminalKeys.save(this, keys);
-                    setupKeyBar();
-                    fillKeyRows(list, keys, onSurface, onVariant);
-                })
-                .setNegativeButton("取消", null)
-                .show());
-        actions.addView(reset);
-        root.addView(actions);
-
-        fillKeyRows(list, keys, onSurface, onVariant);
+        fillKeyRows(list, keys);
 
         android.widget.ScrollView sv = new android.widget.ScrollView(this);
         sv.addView(root);
-        new AlertDialog.Builder(this).setTitle("终端设置").setView(sv)
-                .setNegativeButton("关闭", null).show();
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("终端设置")
+                .setView(sv)
+                .setNeutralButton("恢复默认", null)
+                .setNegativeButton("关闭", null)
+                .create();
+        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+                .setOnClickListener(v -> new AlertDialog.Builder(this)
+                        .setMessage("把底部功能键恢复成默认的两行键位（ESC/Run//…）？")
+                        .setPositiveButton("恢复", (d2, w) -> {
+                            keys.clear();
+                            keys.addAll(TerminalKeys.defaults());
+                            TerminalKeys.save(this, keys);
+                            setupKeyBar();
+                            fillKeyRows(list, keys);
+                        })
+                        .setNegativeButton("取消", null)
+                        .show()));
+        dialog.show();
+        if (dialog.getWindow() != null) {
+            int w = (int) (getResources().getDisplayMetrics().widthPixels * 0.94f);
+            int h = (int) (getResources().getDisplayMetrics().heightPixels * 0.78f);
+            dialog.getWindow().setLayout(w, h);
+            dialog.getWindow().setSoftInputMode(
+                    android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
     }
 
-    /** 刷新设置页里的功能键列表：左侧文字 + 说明，右侧编辑 / 删除。 */
-    private void fillKeyRows(final LinearLayout list, final List<TerminalKeys.Key> keys,
-                             final int onSurface, final int onVariant) {
+    /** 设置页里的功能键列表：每条一张圆角描边卡片，右侧编辑 / 删除。 */
+    private void fillKeyRows(final LinearLayout list, final List<TerminalKeys.Key> keys) {
+        final int onSurface = themeColor(com.microui.zigeditor.R.attr.palette_on_surface);
+        final int onVariant = themeColor(com.microui.zigeditor.R.attr.palette_on_surface_variant);
+        final int primary = themeColor(com.microui.zigeditor.R.attr.palette_primary);
+        final int error = themeColor(com.microui.zigeditor.R.attr.palette_error);
+        final int surface = themeColor(com.microui.zigeditor.R.attr.palette_surface);
+        final int outline = themeColor(com.microui.zigeditor.R.attr.palette_outline_variant);
+
         list.removeAllViews();
         for (int i = 0; i < keys.size(); i++) {
             final int index = i;
             TerminalKeys.Key k = keys.get(i);
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(0, dp(4), 0, dp(4));
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.HORIZONTAL);
+            card.setGravity(Gravity.CENTER_VERTICAL);
+            card.setBackground(roundRect(surface, 14, outline));
+            card.setPadding(dp(14), dp(8), dp(6), dp(8));
 
             LinearLayout texts = new LinearLayout(this);
             texts.setOrientation(LinearLayout.VERTICAL);
@@ -785,7 +1052,8 @@ public class TerminalActivity extends ThemedActivity {
                     LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
             TextView name = new TextView(this);
             name.setText(k.label);
-            name.setTextSize(16);
+            name.setTextSize(15);
+            name.setTypeface(null, android.graphics.Typeface.BOLD);
             name.setTextColor(onSurface);
             TextView desc = new TextView(this);
             desc.setText(TerminalKeys.describe(k));
@@ -793,35 +1061,43 @@ public class TerminalActivity extends ThemedActivity {
             desc.setTextColor(onVariant);
             texts.addView(name);
             texts.addView(desc);
-            row.addView(texts);
+            card.addView(texts);
 
             Button edit = new Button(this, null, android.R.attr.borderlessButtonStyle);
             edit.setAllCaps(false);
             edit.setText("编辑");
             edit.setTextSize(13);
-            edit.setTextColor(onVariant);
-            edit.setOnClickListener(v -> showKeyEditor(keys, index, list, onSurface, onVariant));
-            row.addView(edit);
+            edit.setTextColor(primary);
+            edit.setMinWidth(0);
+            edit.setMinimumWidth(0);
+            edit.setOnClickListener(v -> showKeyEditor(keys, index, list));
+            card.addView(edit);
 
             Button del = new Button(this, null, android.R.attr.borderlessButtonStyle);
             del.setAllCaps(false);
             del.setText("删除");
             del.setTextSize(13);
-            del.setTextColor(onVariant);
+            del.setTextColor(error);
+            del.setMinWidth(0);
+            del.setMinimumWidth(0);
             del.setOnClickListener(v -> {
                 keys.remove(index);
                 TerminalKeys.save(this, keys);
                 setupKeyBar();
-                fillKeyRows(list, keys, onSurface, onVariant);
+                fillKeyRows(list, keys);
             });
-            row.addView(del);
-            list.addView(row);
+            card.addView(del);
+
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = dp(8);
+            list.addView(card, lp);
         }
     }
 
     /** 编辑 / 新增一个功能键：文字、类型（命令或特殊键）、内容。 */
     private void showKeyEditor(final List<TerminalKeys.Key> keys, final int index,
-                               final LinearLayout list, final int onSurface, final int onVariant) {
+                               final LinearLayout list) {
         final boolean isNew = index < 0;
         TerminalKeys.Key cur = isNew
                 ? TerminalKeys.Key.cmd("Run", "zig build run", true) : keys.get(index);
@@ -895,7 +1171,7 @@ public class TerminalActivity extends ThemedActivity {
                     else keys.set(index, k);
                     TerminalKeys.save(this, keys);
                     setupKeyBar();
-                    fillKeyRows(list, keys, onSurface, onVariant);
+                    fillKeyRows(list, keys);
                 })
                 .setNegativeButton("取消", null);
         if (!isNew) {
@@ -903,10 +1179,15 @@ public class TerminalActivity extends ThemedActivity {
                 keys.remove(index);
                 TerminalKeys.save(this, keys);
                 setupKeyBar();
-                fillKeyRows(list, keys, onSurface, onVariant);
+                fillKeyRows(list, keys);
             });
         }
         builder.show();
+    }
+
+    /** 取当前主题里的命名颜色（palette_* 属性）。 */
+    private int themeColor(int attr) {
+        return com.microui.zigeditor.ThemeSettings.color(this, attr);
     }
 
     private static int specialIndex(String value) {

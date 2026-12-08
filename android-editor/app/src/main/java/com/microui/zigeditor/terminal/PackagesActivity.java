@@ -756,14 +756,22 @@ public class PackagesActivity extends ThemedActivity {
         new AlertDialog.Builder(this)
                 .setTitle("导入自定义包")
                 .setMessage("支持 zip / tar / tar.gz / tar.xz。\n\n"
-                        + "包结构示例：\n"
-                        + "my-tool/\n"
-                        + "├─ meta.json\n"
-                        + "└─ bundle/\n\n"
-                        + "导入后保存为 pkgs/my-tool/。\n"
-                        + "bundle/ 内为原包原样解压的内容，会自动加入 PATH"
-                        + "（有 bin/ 用 bin/，没有就用根目录）。\n"
-                        + "卸载即删除整个文件夹。")
+                        + "【包内容】\n"
+                        + "自定义包一般是给终端加命令：可执行文件放 bin/ 或包根目录，"
+                        + "导入后即可直接运行。\n"
+                        + "zip 不保留权限位，只有 bin/ 下的文件会自动补执行权限，"
+                        + "所以用 zip 时建议把命令放 bin/。\n\n"
+                        + "【meta.json】\n"
+                        + "可选：包根目录带 meta.json 会直接使用，没有则自动生成；"
+                        + "导入前会弹出内容供你确认或修改（id、名称、版本）。\n\n"
+                        + "【导入后结构】\n"
+                        + "pkgs 是应用私有目录里的包管理文件夹。\n"
+                        + "pkgs/my-tool/\n"
+                        + "├─ meta.json    包信息\n"
+                        + "└─ bundle/      原包内容按原目录结构解压\n"
+                        + "   ├─ bin/      （如果有）命令目录，自动加入 PATH\n"
+                        + "   └─ ...       没有 bin/ 时使用 bundle/ 根目录\n\n"
+                        + "包会显示在「自定义」列表，卸载即删除整个包目录。")
                 .setPositiveButton("选择文件", (d, w) -> doPickArchive())
                 .setNegativeButton("取消", null)
                 .show();
@@ -915,13 +923,45 @@ public class PackagesActivity extends ThemedActivity {
                             if (core.equals(meta.id))
                                 throw new IllegalArgumentException(meta.id + " 是核心包 id");
                         dialog.dismiss();
-                        runImport(archive, meta, false);
+                        checkAndImport(archive, meta, false);
                     } catch (Exception e) {
                         Toast.makeText(this, "meta.json 有误：" + e.getMessage(),
                                 Toast.LENGTH_LONG).show();
                     }
                 }));
         dialog.show();
+    }
+
+    /** 导入前软校验：包里没有可执行文件时先提醒一次，确认后继续导入。 */
+    private void checkAndImport(final File archive, final Pkg meta, final boolean overwrite) {
+        busy(true, "检查包内容…");
+        new Thread(() -> {
+            boolean found = true;
+            try {
+                found = ArchiveExtractor.hasExecutable(archive,
+                        PackageManager.formatOf(archive.getName()));
+            } catch (Exception ignored) {
+                // 探测失败不拦导入，交给解包阶段报错
+            }
+            final boolean has = found;
+            runOnUiThread(() -> {
+                if (has) {
+                    runImport(archive, meta, overwrite);
+                    return;
+                }
+                busy(false, "包里没有可执行文件");
+                new AlertDialog.Builder(this)
+                        .setTitle("没有找到可执行文件")
+                        .setMessage("没有检测到能直接使用的可执行文件，"
+                                + "导入后可能不会给终端增加新命令。\n\n仍要导入吗？")
+                        .setPositiveButton("仍要导入", (d, w) -> runImport(archive, meta, overwrite))
+                        .setNegativeButton("取消", (d, w) -> {
+                            archive.delete();
+                            busy(false, "已取消导入");
+                        })
+                        .show();
+            });
+        }, "import-check").start();
     }
 
     /** 按确认后的元数据导入；overwrite 用于同版本覆盖。 */

@@ -49,6 +49,99 @@ public final class ArchiveExtractor {
         return extract(archive, format, dest, linker, null);
     }
 
+    /**
+     * 轻量探测：包内是否有可执行文件（导入前的「没有可执行文件」提示用）。
+     * 不写盘，找到即返回。
+     *   zip：bin/ 下的文件（zip 不保存权限位，导入时会给 bin/ 补执行权限）；
+     *   tar：bin/ 下的文件，或带执行位的根目录 / 单层目录文件。
+     */
+    public static boolean hasExecutable(File archive, String format) throws IOException {
+        String f = format == null ? "" : format.toLowerCase(Locale.US);
+        if (f.endsWith("zip")) return zipHasExecutable(archive);
+        return tarHasExecutable(archive, f);
+    }
+
+    private static boolean zipHasExecutable(File archive) throws IOException {
+        java.util.List<String> files = new java.util.ArrayList<>();
+        java.util.Set<String> roots = new java.util.HashSet<>();
+        try (ZipFile zip = new ZipFile(archive)) {
+            java.util.Enumeration<? extends ZipEntry> en = zip.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry ze = en.nextElement();
+                String n = cleanName(ze.getName());
+                if (n.isEmpty()) continue;
+                int slash = n.indexOf('/');
+                roots.add(slash < 0 ? n : n.substring(0, slash));
+                if (!ze.isDirectory()) files.add(n);
+            }
+        }
+        // 所有条目都在同一个顶层目录里时，解包会把它拆掉，按拆掉后的路径判断
+        boolean singleRoot = roots.size() == 1;
+        for (String n : files) {
+            String p = n;
+            if (singleRoot && p.indexOf('/') >= 0) p = p.substring(p.indexOf('/') + 1);
+            if (p.matches("bin/[^/]+")) return true;
+        }
+        return false;
+    }
+
+    private static boolean tarHasExecutable(File archive, String format) throws IOException {
+        boolean xz = format.contains("xz");
+        try (InputStream in = openDecompressed(new java.io.FileInputStream(archive), format)) {
+            byte[] hdr = new byte[512];
+            byte[] buf = new byte[65536];
+            String pendingLongName = null;
+            while (true) {
+                if (!readFully(in, hdr)) break;
+                if (isZeroBlock(hdr)) break;
+                verifyTarHeader(hdr);
+                String name = pendingLongName != null ? pendingLongName : cstr(hdr, 0, 100);
+                pendingLongName = null;
+                String prefix = cstr(hdr, 345, 155);
+                if (!prefix.isEmpty()) name = prefix + "/" + name;
+                long size = parseOctal(hdr, 124, 12);
+                char type = (char) hdr[156];
+                if (type == 'x' || type == 'g' || type == 'L' || type == 'K') {
+                    byte[] data = readData(in, size, buf);
+                    skipPad(in, size);
+                    if (type == 'L') {
+                        pendingLongName = new String(data, java.nio.charset.StandardCharsets.UTF_8).trim();
+                    } else if (type == 'x') {
+                        for (String kv : new String(data, java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
+                            int eq = kv.indexOf('=');
+                            if (eq > 0 && kv.startsWith("Path="))
+                                pendingLongName = kv.substring(eq + 1);
+                        }
+                    }
+                    continue;
+                }
+                if (type == '0' || type == '\0' || type == '7') {
+                    String p = cleanName(name);
+                    if (p.matches("(?:.+/)?bin/[^/]+")) return true;   // 导入时会给 bin/ 补执行权限
+                    long mode = parseOctal(hdr, 100, 8);
+                    if ((mode & 0111) != 0
+                            && (p.matches("[^/]+") || p.matches("[^/]+/[^/]+"))) return true;
+                }
+                skipData(in, size);
+                skipPad(in, size);
+            }
+        } catch (XZIOException e) {
+            throw xzError(e);
+        } catch (java.io.EOFException e) {
+            throw new IOException((xz ? "xz" : (format.contains("gz") ? "gz" : "tar"))
+                    + " 数据被截断（文件不完整或下载未完成）", e);
+        }
+        return false;
+    }
+
+    /** 去掉 ./ 前缀和开头的 /，统一用 / 分隔，便于判断层级。 */
+    private static String cleanName(String name) {
+        String n = name.replace('\\', '/');
+        while (n.startsWith("./")) n = n.substring(2);
+        while (n.startsWith("/")) n = n.substring(1);
+        return n;
+    }
+
     public static Result extract(File archive, String format, File dest, Symlinker linker,
                                 ExtractListener listener) throws IOException {
         Result r = new Result();

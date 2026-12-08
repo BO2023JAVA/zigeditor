@@ -92,6 +92,50 @@
             android:layout_height="1dp"
             android:background="?attr/palette_outline_variant" />
 
+        <!-- 打开的文件标签栏：点击切换，× 关闭 -->
+        <HorizontalScrollView
+            android:id="@+id/tab_scroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="?attr/palette_surface"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <FrameLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingStart="8dp"
+                android:paddingTop="4dp"
+                android:paddingEnd="8dp"
+                android:paddingBottom="4dp">
+
+                <!-- 当前标签的滑块高亮：切换标签时平滑滑过去 -->
+                <View
+                    android:id="@+id/tab_indicator"
+                    android:layout_width="0dp"
+                    android:layout_height="26dp"
+                    android:layout_gravity="center_vertical"
+                    android:background="@drawable/tab_indicator_bg" />
+
+                <LinearLayout
+                    android:id="@+id/tab_bar"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal" />
+
+            </FrameLayout>
+
+        </HorizontalScrollView>
+
+        <!-- 标签栏与编辑区之间的浅分割线 -->
+        <View
+            android:id="@+id/tab_divider"
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="?attr/palette_outline_variant"
+            android:visibility="gone" />
+
         <io.github.rosemoe.sora.widget.CodeEditor
             android:id="@+id/editor"
             android:layout_width="match_parent"

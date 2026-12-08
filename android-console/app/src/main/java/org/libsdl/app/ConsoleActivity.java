@@ -8,10 +8,8 @@ import android.os.ParcelFileDescriptor;
 import android.system.Os;
 import android.system.OsConstants;
 import android.util.TypedValue;
-import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -52,9 +50,30 @@ public class ConsoleActivity extends Activity {
     }
 
     private void createUi() {
+        final int bg = Color.parseColor("#0E1116");
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.parseColor("#0E1116"));
+        root.setBackgroundColor(bg);
+        // targetSdk 35 强制边到边：给状态栏/导航栏留出同色区域，
+        // 否则输出的第一行会顶到状态栏图标里。
+        getWindow().setStatusBarColor(bg);
+        getWindow().setNavigationBarColor(bg);
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            int top;
+            int bottom;
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets bars = insets.getInsets(
+                        android.view.WindowInsets.Type.statusBars()
+                                | android.view.WindowInsets.Type.navigationBars());
+                top = bars.top;
+                bottom = bars.bottom;
+            } else {
+                top = insets.getSystemWindowInsetTop();
+                bottom = insets.getSystemWindowInsetBottom();
+            }
+            v.setPadding(0, top, 0, bottom);
+            return insets;
+        });
 
         scroll = new ScrollView(this);
         output = new TextView(this);
@@ -67,15 +86,6 @@ public class ConsoleActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        LinearLayout bar = new LinearLayout(this);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(pad, dp(4), pad, dp(4));
-        Button rerun = new Button(this);
-        rerun.setText("重新运行");
-        rerun.setOnClickListener(v -> startProgram());
-        bar.addView(rerun);
-        root.addView(bar);
 
         setContentView(root);
     }

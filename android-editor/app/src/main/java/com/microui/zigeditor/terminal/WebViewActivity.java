@@ -2,7 +2,9 @@ package com.microui.zigeditor.terminal;
 
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Bundle;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -17,12 +19,13 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import com.microui.zigeditor.R;
 import com.microui.zigeditor.ThemeSettings;
 import com.microui.zigeditor.ThemedActivity;
 
-/** 应用内网页容器：标题栏 + WebView，返回键优先回退网页。 */
+/** 应用内网页容器：标题栏（后退/前进/关闭）+ WebView，返回键连续两次退出。 */
 public class WebViewActivity extends ThemedActivity {
 
     public static final String EXTRA_URL = "extra_url";
@@ -47,6 +50,10 @@ public class WebViewActivity extends ThemedActivity {
     private boolean pageFailed;
     /** 是否还在本次打开的首次加载（重定向换地址时不能丢掉待恢复的位置）。 */
     private boolean firstLoad = true;
+    /** 后退/前进按钮，按网页历史是否可用来置灰。 */
+    private Button navBack, navForward;
+    /** 上次按返回键的时间：2 秒内再按一次才退出。 */
+    private long lastBackPress;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -59,21 +66,28 @@ public class WebViewActivity extends ThemedActivity {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(16), dp(4), dp(4), dp(4));
+        bar.setPadding(dp(8), dp(4), dp(4), dp(4));
+        navBack = navButton("←");
+        navBack.setOnClickListener(v -> {
+            if (web != null && web.canGoBack()) web.goBack();
+        });
+        bar.addView(navBack);
+        navForward = navButton("→");
+        navForward.setOnClickListener(v -> {
+            if (web != null && web.canGoForward()) web.goForward();
+        });
+        bar.addView(navForward);
         String titleText = getIntent().getStringExtra(EXTRA_TITLE);
         TextView title = new TextView(this);
         title.setText(titleText == null || titleText.isEmpty() ? "Zig 项目" : titleText);
         title.setTextSize(18);
         title.setTextColor(ThemeSettings.color(this, R.attr.palette_on_surface));
+        title.setPadding(dp(4), 0, dp(4), 0);
         bar.addView(title, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        Button close = new Button(this);
-        close.setText("关闭");
-        close.setTextColor(ThemeSettings.color(this, R.attr.palette_primary));
-        close.setBackgroundColor(Color.TRANSPARENT);
+        Button close = navButton("×");
         close.setOnClickListener(v -> finish());
-        bar.addView(close, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        bar.addView(close);
         root.addView(bar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -100,6 +114,8 @@ public class WebViewActivity extends ThemedActivity {
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 pageFailed = false;
+                updateNavButtons();
+                if (url == null || !url.startsWith("http")) return; // 本地错误页不算网页跳转
                 if (!url.equals(currentUrl)) {
                     // 换了页面（点了站内链接）：滚动从新页面顶部开始，不再套用旧页面的位置
                     currentUrl = url;
@@ -109,6 +125,8 @@ public class WebViewActivity extends ThemedActivity {
 
             @Override
             public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+                updateNavButtons();
+                if (url == null || !url.startsWith("http")) return;
                 if (!url.equals(currentUrl)) {
                     currentUrl = url;
                     if (!firstLoad) pendingScrollY = -1;
@@ -117,6 +135,8 @@ public class WebViewActivity extends ThemedActivity {
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                updateNavButtons();
+                if (url == null || !url.startsWith("http")) return;
                 if (resumeKey == null || !url.equals(currentUrl) || pageFailed) return;
                 boolean initial = firstLoad;
                 firstLoad = false;
@@ -140,7 +160,10 @@ public class WebViewActivity extends ThemedActivity {
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request,
                                         WebResourceError error) {
-                if (request.isForMainFrame()) pageFailed = true;
+                if (!request.isForMainFrame()) return;
+                pageFailed = true;
+                showErrorPage(request.getUrl().toString(),
+                        error == null ? "" : String.valueOf(error.getDescription()));
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
@@ -167,6 +190,99 @@ public class WebViewActivity extends ThemedActivity {
         }
         currentUrl = url;
         web.loadUrl(url);
+        updateNavButtons();
+    }
+
+    /** 标题栏符号按钮（后退 / 前进 / 关闭），样式与界面其它图标按钮一致。 */
+    private Button navButton(String symbol) {
+        Button b = new Button(this);
+        b.setText(symbol);
+        b.setTextSize(20);
+        b.setTextColor(ThemeSettings.color(this, R.attr.palette_on_surface_variant));
+        b.setBackgroundColor(Color.TRANSPARENT);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinimumHeight(0);
+        b.setPadding(dp(12), 0, dp(12), 0);
+        b.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
+        return b;
+    }
+
+    /** 按网页历史是否可以后退/前进来给箭头置灰。 */
+    private void updateNavButtons() {
+        boolean back = web != null && web.canGoBack();
+        boolean forward = web != null && web.canGoForward();
+        if (navBack != null) {
+            navBack.setEnabled(back);
+            navBack.setAlpha(back ? 1f : 0.35f);
+        }
+        if (navForward != null) {
+            navForward.setEnabled(forward);
+            navForward.setAlpha(forward ? 1f : 0.35f);
+        }
+    }
+
+    /** 页面打不开时显示的趣味错误页（纯本地 HTML，颜色跟随主题，不依赖网络）。 */
+    private void showErrorPage(String failedUrl, String description) {
+        if (web == null) return;
+        String host = "";
+        try { host = Uri.parse(failedUrl).getHost(); } catch (Exception ignored) { }
+        if (host == null || host.isEmpty()) host = failedUrl;
+        String err = TextUtils.isEmpty(description) ? "网络连接失败" : description;
+        String retryUrl = failedUrl.replace("\"", "%22");
+        String html = "<!doctype html><html><head><meta charset=\"utf-8\">"
+                + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+                + "<style>"
+                + "*{box-sizing:border-box}"
+                + "body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;"
+                + "background:" + hex(R.attr.palette_surface) + ";color:" + hex(R.attr.palette_on_surface)
+                + ";font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;padding:28px}"
+                + ".wrap{max-width:560px;text-align:center}"
+                + ".z{font-size:104px;font-weight:900;line-height:1;display:inline-block;"
+                + "color:" + hex(R.attr.palette_primary) + ";"
+                + "animation:bob 2.8s ease-in-out infinite;text-shadow:0 10px 30px rgba(0,0,0,.18)}"
+                + "@keyframes bob{0%,100%{transform:translateY(0) rotate(-4deg)}"
+                + "50%{transform:translateY(-16px) rotate(4deg)}}"
+                + "h1{font-size:22px;margin:20px 0 6px}"
+                + "p{margin:6px 0;color:" + hex(R.attr.palette_on_surface_variant) + ";font-size:15px;line-height:1.6}"
+                + "code{background:" + hex(R.attr.palette_secondary_container) + ";color:"
+                + hex(R.attr.palette_on_surface) + ";border-radius:8px;padding:2px 8px;font-size:13px}"
+                + ".tip{margin:22px auto 0;background:" + hex(R.attr.palette_secondary_container)
+                + ";border-radius:18px;padding:16px 20px;text-align:left;font-size:14px;line-height:1.9;"
+                + "color:" + hex(R.attr.palette_on_surface) + ";max-width:440px}"
+                + ".tip b{display:block;margin-bottom:4px}"
+                + "a.btn{display:inline-block;margin-top:22px;padding:13px 34px;border-radius:26px;"
+                + "background:" + hex(R.attr.palette_primary) + ";color:" + hex(R.attr.palette_on_primary)
+                + ";text-decoration:none;font-weight:700;font-size:15px}"
+                + ".small{margin-top:16px;font-size:12px;color:"
+                + hex(R.attr.palette_on_surface_variant) + ";line-height:1.6}"
+                + ".dots span{display:inline-block;width:8px;height:8px;border-radius:50%;margin:0 4px;"
+                + "background:" + hex(R.attr.palette_primary) + ";animation:blink 1.4s infinite}"
+                + ".dots span:nth-child(2){animation-delay:.2s}"
+                + ".dots span:nth-child(3){animation-delay:.4s}"
+                + "@keyframes blink{0%,100%{opacity:.25;transform:translateY(0)}"
+                + "50%{opacity:1;transform:translateY(-4px)}}"
+                + "</style></head><body><div class=\"wrap\">"
+                + "<div class=\"z\">Z</div>"
+                + "<h1>网页在半路掉线了</h1>"
+                + "<p>目的地 <code>" + TextUtils.htmlEncode(host) + "</code> 没能抵达</p>"
+                + "<p>原因：<code>" + TextUtils.htmlEncode(err) + "</code></p>"
+                + "<div class=\"tip\"><b>可能是网络在打盹，试试：</b>"
+                + "🔌 换个网络，或开一条代理隧道<br>"
+                + "⏳ 等一小会儿再点重试<br>"
+                + "💻 用电脑的话，可以在电脑浏览器里打开这个地址看看<br>"
+                + "🦎 Zig 小蜥蜴已经出发去探路了</div>"
+                + "<a class=\"btn\" href=\"" + retryUrl + "\">再试一次</a>"
+                + "<div class=\"small\"><span class=\"dots\"><span></span><span></span><span></span></span><br>"
+                + "Zig 编辑器 · 应用内浏览器</div>"
+                + "</div></body></html>";
+        web.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
+    }
+
+    /** 主题颜色 → #RRGGBB，供本地错误页使用。 */
+    private String hex(int attr) {
+        return String.format("#%06X", 0xFFFFFF & ThemeSettings.color(this, attr));
     }
 
     /** 网页里的滚动位置通过它回传给 App（只在需要断点续读时注入）。 */
@@ -233,11 +349,15 @@ public class WebViewActivity extends ThemedActivity {
 
     @Override
     public void onBackPressed() {
-        if (web != null && web.canGoBack()) {
-            web.goBack();
+        // 与编辑页一致：连续两次返回才退出，单击只提示
+        long now = System.currentTimeMillis();
+        if (now - lastBackPress <= 2000) {
+            lastBackPress = 0;
+            super.onBackPressed();
             return;
         }
-        super.onBackPressed();
+        lastBackPress = now;
+        Toast.makeText(this, "连续2次返回退出", Toast.LENGTH_SHORT).show();
     }
 
     @Override

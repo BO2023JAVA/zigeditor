@@ -11,12 +11,17 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.text.InputType;
+import android.animation.ArgbEvaluator;
+import android.animation.ValueAnimator;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.animation.DecelerateInterpolator;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -49,6 +54,8 @@ import java.util.zip.ZipOutputStream;
  * 新建入口只负责建项目文件夹（并放一份 main.zig 模板），文件级的新建在编辑器侧滑栏里。
  */
 public class MainActivity extends ThemedActivity {
+
+    private static final String TAG = "MainActivity";
 
     /** 新项目自带的 starter 文件（模板复制失败时的兜底）。 */
     private static final String SAMPLE_CODE = "const std = @import(\"std\");\n"
@@ -93,6 +100,8 @@ public class MainActivity extends ThemedActivity {
     private final java.util.Map<String, String> kindLabels = new java.util.HashMap<>();
     private final java.util.Map<String, Long> sizes = new java.util.HashMap<>();
     private final java.util.Map<String, Bitmap> icons = new java.util.HashMap<>();
+    /** 后台刷新的代号：只应用最新一次结果，避免快速刷新时旧结果覆盖新数据。 */
+    private int refreshGeneration;
     /** 内置默认图标解码一次复用（列表占位 + 新建对话框预览）。 */
     private Bitmap defaultIcon;
     /** 正在等待系统图片选择结果的项目的目录 */
@@ -218,14 +227,13 @@ public class MainActivity extends ThemedActivity {
     private void refreshWithSpinner() {
         loadingSince = System.currentTimeMillis();
         projLoading.setVisibility(View.VISIBLE);
-        ui.postDelayed(() -> {
-            refresh();
+        ui.postDelayed(() -> refresh(() -> {
             final long since = loadingSince;
             long delay = Math.max(0, 600 - (System.currentTimeMillis() - since));
             ui.postDelayed(() -> {
                 if (loadingSince == since) projLoading.setVisibility(View.GONE);
             }, delay);
-        }, 250);
+        }), 250);
     }
 
     private void writeSample(File target) {
@@ -237,33 +245,69 @@ public class MainActivity extends ThemedActivity {
         }
     }
 
+    /** 列表数据快照：读盘、体积、缩略图全在后台算好，UI 线程只做一次替换。 */
+    private static final class ProjectSnapshot {
+        final List<File> projects = new ArrayList<>();
+        final java.util.Map<String, Long> lastOpens = new java.util.HashMap<>();
+        final java.util.Map<String, String> kindLabels = new java.util.HashMap<>();
+        final java.util.Map<String, Long> sizes = new java.util.HashMap<>();
+        final java.util.Map<String, Bitmap> icons = new java.util.HashMap<>();
+    }
+
     private void refresh() {
-        projects.clear();
-        kindLabels.clear();
-        sizes.clear();
-        icons.clear();
-        lastOpens.clear();
-        File[] dirs = projectsRoot.listFiles(File::isDirectory);
-        if (dirs != null) {
-            projects.addAll(Arrays.asList(dirs));
-            for (File d : projects) lastOpens.put(d.getName(), lastOpenedAt(d));
-            // 最近操作的项目排在前面；时间相同按名称排，保证顺序稳定
-            projects.sort((a, b) -> {
-                int c = Long.compare(lastOpens.get(b.getName()), lastOpens.get(a.getName()));
-                return c != 0 ? c : a.getName().compareToIgnoreCase(b.getName());
-            });
-            for (File d : projects) {
-                // 类型 + 体积只算一次，列表滚动时直接用缓存
-                kindLabels.put(d.getName(), kindLabel(readMeta(d)[3]));
-                sizes.put(d.getName(), dirSize(d));
+        refresh(null);
+    }
+
+    /**
+     * 重新扫描项目列表。目录遍历、读 config、算体积、解缩略图全部放到后台线程，
+     * 避免构建过的项目（.zig-cache 里上万个小文件）在 onResume 时卡住主线程。
+     * after 在数据替换回列表后执行（下拉刷新用它收起转圈）。
+     */
+    private void refresh(Runnable after) {
+        final int generation = ++refreshGeneration;
+        final File root = projectsRoot;
+        new Thread(() -> {
+            ProjectSnapshot snap = new ProjectSnapshot();
+            File[] dirs = root.listFiles(File::isDirectory);
+            if (dirs != null) {
+                snap.projects.addAll(Arrays.asList(dirs));
+                for (File d : snap.projects) {
+                    // 每个项目的 config 只读一次，排序、类型、缩略图都复用这份结果
+                    String[] meta = readMeta(d);
+                    snap.lastOpens.put(d.getName(), lastOpenedAt(d, meta));
+                    snap.kindLabels.put(d.getName(), kindLabel(meta[3]));
+                    snap.sizes.put(d.getName(), dirSize(d));
+                    snap.icons.put(iconKey(d), loadProjectIcon(d, 96));
+                }
+                // 最近操作的项目排在前面；时间相同按名称排，保证顺序稳定
+                snap.projects.sort((a, b) -> {
+                    int c = Long.compare(snap.lastOpens.get(b.getName()),
+                            snap.lastOpens.get(a.getName()));
+                    return c != 0 ? c : a.getName().compareToIgnoreCase(b.getName());
+                });
             }
-        }
-        adapter.notifyDataSetChanged();
+            runOnUiThread(() -> {
+                if (generation == refreshGeneration && !isFinishing() && !isDestroyed()) {
+                    projects.clear();
+                    projects.addAll(snap.projects);
+                    lastOpens.clear();
+                    lastOpens.putAll(snap.lastOpens);
+                    kindLabels.clear();
+                    kindLabels.putAll(snap.kindLabels);
+                    sizes.clear();
+                    sizes.putAll(snap.sizes);
+                    icons.clear();
+                    icons.putAll(snap.icons);
+                    adapter.notifyDataSetChanged();
+                }
+                if (after != null) after.run();
+            });
+        }, "project-refresh").start();
     }
 
     /** 项目最后操作时间：优先 config.json 的 lastOpen，旧记录/缺失时退回文件修改时间。 */
-    private long lastOpenedAt(File dir) {
-        String v = readMeta(dir)[6];
+    private long lastOpenedAt(File dir, String[] meta) {
+        String v = meta[6];
         if (v != null && !v.isEmpty()) {
             try {
                 // 旧版本存的是毫秒时间戳，新版本存 "yyyy-MM-dd HH:mm:ss"
@@ -289,12 +333,11 @@ public class MainActivity extends ThemedActivity {
             }
             o.put("lastOpen", new SimpleDateFormat(OP_TIME_FMT, Locale.US).format(new Date()));
             o.remove("lastOpenedAt"); // 清掉旧字段名
-            try (FileOutputStream out = new FileOutputStream(new File(dir, CONFIG_NAME))) {
-                out.write(o.toString(2).getBytes(StandardCharsets.UTF_8));
-            }
-            File old = new File(dir, CONFIG_OLD);
-            if (old.isFile()) old.delete();
-        } catch (Exception ignored) { }
+            // 原子写：避免写一半被杀进程，留下截断的 config.json 导致项目配置丢失
+            writeConfigAtomic(dir, o);
+        } catch (Exception e) {
+            Log.w(TAG, "记录项目最后操作时间失败：" + dir, e);
+        }
     }
 
     /** 最后操作时间文案：刚刚 / N 分钟前 / 今天 HH:mm / 昨天 HH:mm / M月d日 HH:mm / yyyy-MM-dd。 */
@@ -389,13 +432,19 @@ public class MainActivity extends ThemedActivity {
         TextView size;
     }
 
-    /** 列表缩略图：按项目名缓存，refresh() 时统一清空。 */
+    /** 列表缩略图：缓存 key 带 icon.png 的修改时间，换图后自动失效。 */
     private Bitmap iconFor(File dir) {
-        String key = dir.getName();
+        String key = iconKey(dir);
         if (icons.containsKey(key)) return icons.get(key);
         Bitmap bmp = loadProjectIcon(dir, 96);
         icons.put(key, bmp);
         return bmp;
+    }
+
+    /** 缩略图缓存 key：项目名 + icon.png 修改时间（没有图标文件时记为 0）。 */
+    private static String iconKey(File dir) {
+        File icon = new File(dir, DEFAULT_ICON_FILE);
+        return dir.getName() + "|" + (icon.isFile() ? icon.lastModified() : 0L);
     }
 
     /** 读项目图标做列表缩略图；没有 icon.png 时用内置默认图标。 */
@@ -480,12 +529,20 @@ public class MainActivity extends ThemedActivity {
         }
     }
 
-    /** 项目文件夹总大小（递归）。项目都很小，直接主线程算。 */
+    /** 项目文件夹体积（递归）；跳过构建缓存目录，避免上万个小文件拖慢统计。 */
     private static long dirSize(File dir) {
         File[] all = dir.listFiles();
         if (all == null) return 0;
         long n = 0;
-        for (File f : all) n += f.isDirectory() ? dirSize(f) : f.length();
+        for (File f : all) {
+            if (f.isDirectory()) {
+                String name = f.getName();
+                if (".zig-cache".equals(name) || "zig-out".equals(name)) continue;
+                n += dirSize(f);
+            } else {
+                n += f.length();
+            }
+        }
         return n;
     }
 
@@ -519,38 +576,69 @@ public class MainActivity extends ThemedActivity {
         EditText pkg = addField(box, "包名（如 com.example.app）", "com.zigeditor.demo" + rnd);
         EditText version = addField(box, "应用版本号（如 1.0.0）", "1.0");
 
-        // 项目类型：应用 = 原生 View；游戏 = SDL 游戏框架；纯终端 = 只有 std
+        // 项目类型：两段分段控件。上一段选大类，下一段是该大类下的细分类型
         TextView kindCaption = new TextView(this);
         kindCaption.setText("项目类型");
         kindCaption.setTextSize(12);
         kindCaption.setPadding(0, dp(10), 0, 0);
         box.addView(kindCaption);
 
-        RadioGroup kindGroup = new RadioGroup(this);
-        // 四个选项竖排：应用 / 游戏 / 纯终端 / 原生zig，窄屏也不挤
-        kindGroup.setOrientation(RadioGroup.VERTICAL);
+        final Segmented modeSeg = new Segmented(new String[]{"命令行", "可视化"}, 0);
+        LinearLayout.LayoutParams modeLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        modeLp.topMargin = dp(6);
+        box.addView(modeSeg.root, modeLp);
+
+        // 只有「命令行 / 可视化」用分段控件，细分类型改为普通单选
+        final RadioGroup cmdGroup = new RadioGroup(this);
+        cmdGroup.setOrientation(RadioGroup.HORIZONTAL);
+        RadioButton cmdDefaultRadio = new RadioButton(this);
+        cmdDefaultRadio.setId(View.generateViewId());
+        cmdDefaultRadio.setText("默认");
+        cmdDefaultRadio.setChecked(true);
+        RadioButton cmdMinimalRadio = new RadioButton(this);
+        cmdMinimalRadio.setId(View.generateViewId());
+        cmdMinimalRadio.setText("极简模板");
+        cmdGroup.addView(cmdDefaultRadio);
+        cmdGroup.addView(cmdMinimalRadio);
+
+        final RadioGroup visGroup = new RadioGroup(this);
+        visGroup.setOrientation(RadioGroup.HORIZONTAL);
         RadioButton viewRadio = new RadioButton(this);
         viewRadio.setId(View.generateViewId());
         viewRadio.setText("应用");
         viewRadio.setChecked(true);
-        RadioButton guiRadio = new RadioButton(this);
-        guiRadio.setId(View.generateViewId());
-        guiRadio.setText("游戏");
+        RadioButton gameRadio = new RadioButton(this);
+        gameRadio.setId(View.generateViewId());
+        gameRadio.setText("游戏");
         RadioButton consoleRadio = new RadioButton(this);
         consoleRadio.setId(View.generateViewId());
-        consoleRadio.setText("纯终端");
-        RadioButton nativeRadio = new RadioButton(this);
-        nativeRadio.setId(View.generateViewId());
-        nativeRadio.setText("原生zig");
-        kindGroup.addView(viewRadio);
-        kindGroup.addView(guiRadio);
-        kindGroup.addView(consoleRadio);
-        kindGroup.addView(nativeRadio);
-        box.addView(kindGroup);
+        consoleRadio.setText("终端UI");
+        visGroup.addView(viewRadio);
+        visGroup.addView(gameRadio);
+        visGroup.addView(consoleRadio);
+        visGroup.setVisibility(View.GONE);
+
+        final TextView cmdCaption = sectionCaption("模板");
+        final TextView visCaption = sectionCaption("类型");
+        visCaption.setVisibility(View.GONE);
+        box.addView(cmdCaption);
+        LinearLayout.LayoutParams subLp1 = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        subLp1.topMargin = dp(2);
+        box.addView(cmdGroup, subLp1);
+        box.addView(visCaption);
+        LinearLayout.LayoutParams subLp2 = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        subLp2.topMargin = dp(2);
+        box.addView(visGroup, subLp2);
 
         // Zig 版本：未安装的置灰且不可选，点一下跳包管理安装
         TextView zigCaption = new TextView(this);
-        zigCaption.setText("Zig 版本（灰色未安装，点击去安装）");
+        zigCaption.setText("Zig 版本");
         zigCaption.setTextSize(12);
         zigCaption.setPadding(0, dp(10), 0, 0);
         box.addView(zigCaption);
@@ -564,9 +652,11 @@ public class MainActivity extends ThemedActivity {
         zigGroup.setOrientation(RadioGroup.HORIZONTAL);
         java.util.Map<Integer, String> zigIdToVersion = new java.util.HashMap<>();
         final int[] lastInstalledId = {-1};
-        // 默认项目类型是「应用」：选最新已下载版本；原生 zig 才用 0.16
+        // 「!」只对命令行项目提示，切到可视化时隐藏
+        final TextView[] zigTip = {null};
+        // 初始大类是「命令行」：优先 0.16（zig init 在 0.17.x 会崩），没有再选最新已下载
         final String newestInstalled = zigInstalledList.isEmpty() ? "" : zigInstalledList.get(0);
-        String defaultZig = newestInstalled;
+        String defaultZig = zigInstalled.contains("0.16.0") ? "0.16.0" : newestInstalled;
         for (String v : zigOptions) {
             RadioButton rb = new RadioButton(this);
             rb.setId(View.generateViewId());
@@ -576,6 +666,8 @@ public class MainActivity extends ThemedActivity {
                 rb.setAlpha(0.55f);
             }
             zigGroup.addView(rb);
+            // 0.17.x 部分手机上原生链路会失败，命令行项目显示「!」说明原因
+            if (v.startsWith("0.17")) zigTip[0] = addZigTip(zigGroup);
             zigIdToVersion.put(rb.getId(), v);
             if (v.equals(defaultZig)) {
                 rb.setChecked(true);
@@ -595,29 +687,45 @@ public class MainActivity extends ThemedActivity {
                 lastInstalledId[0] = checkedId;
             }
         });
-        // 原生 zig 的 zig init 在 0.17.x 会崩溃，选原生类型时优先选已安装的 0.16；
-        // 其他类型默认最新已下载版本
-        kindGroup.setOnCheckedChangeListener((g, checkedId) -> {
-            String target = checkedId == nativeRadio.getId()
-                    && zigInstalled.contains("0.16.0") ? "0.16.0" : newestInstalled;
-            if (target.isEmpty()) return;
-            for (java.util.Map.Entry<Integer, String> e : zigIdToVersion.entrySet()) {
-                if (e.getValue().equals(target)) {
-                    zigGroup.check(e.getKey());
-                    break;
-                }
-            }
-        });
-
-        TextView kindHint = new TextView(this);
-        kindHint.setText("应用：原生 View 绘制，适合作品类 App\n"
-                + "游戏：SDL3 + 轻量游戏框架（绘制、触摸、每帧回调）\n"
-                + "纯终端：只用 Zig 标准库，输出显示在 APK 的终端窗口里\n"
-                + "原生zig：空目录，创建后进终端 zig init 生成结构，可编译 .so 到 Download\n"
-                + "提示：原生zig 建议用 Zig 0.16 创建，0.17.x 在部分 ARM 手机执行 zig init 会崩溃");
+        final TextView kindHint = new TextView(this);
         kindHint.setTextSize(11);
         kindHint.setTextColor(ThemeSettings.color(this, R.attr.palette_on_surface_variant));
+        kindHint.setPadding(0, dp(6), 0, 0);
+        final Runnable updateKindHint = () -> {
+            String text;
+            if (modeSeg.selected == 0) {
+                text = cmdGroup.getCheckedRadioButtonId() == cmdDefaultRadio.getId()
+                        ? "使用zig工具链zig init命令创建项目"
+                        : "易于学习的可编译运行的极简模板";
+            } else if (visGroup.getCheckedRadioButtonId() == viewRadio.getId()) {
+                text = "应用：原生 View 绘制，适合作品类 App";
+            } else if (visGroup.getCheckedRadioButtonId() == gameRadio.getId()) {
+                text = "游戏：SDL3 + 轻量游戏框架（绘制、触摸、每帧回调）";
+            } else {
+                text = "终端UI：只用 Zig 标准库，输出显示在 APK 的终端窗口里";
+            }
+            kindHint.setText(text);
+        };
         box.addView(kindHint);
+        updateKindHint.run();
+
+        // 切换大类时显示对应的细分分组（标题 + 控件），并把 Zig 版本带回该类默认值
+        modeSeg.setListener(index -> {
+            boolean cmd = index == 0;
+            cmdCaption.setVisibility(cmd ? View.VISIBLE : View.GONE);
+            cmdGroup.setVisibility(cmd ? View.VISIBLE : View.GONE);
+            visCaption.setVisibility(cmd ? View.GONE : View.VISIBLE);
+            visGroup.setVisibility(cmd ? View.GONE : View.VISIBLE);
+            if (zigTip[0] != null) {
+                zigTip[0].setVisibility(cmd ? View.VISIBLE : View.GONE);
+            }
+            checkZigVersion(zigGroup, zigIdToVersion, index == 0
+                    ? (zigInstalled.contains("0.16.0") ? "0.16.0" : newestInstalled)
+                    : newestInstalled);
+            updateKindHint.run();
+        });
+        cmdGroup.setOnCheckedChangeListener((g, id) -> updateKindHint.run());
+        visGroup.setOnCheckedChangeListener((g, id) -> updateKindHint.run());
 
         // 应用图标：默认内置吉祥物，可在此换图，右侧实时预览
         LinearLayout iconRow = new LinearLayout(this);
@@ -652,7 +760,8 @@ public class MainActivity extends ThemedActivity {
         pickIcon.setForeground(getDrawable(ripple.resourceId));
         pickIcon.setOnClickListener(v -> pickNewProjectIcon());
         iconRow.addView(pickIcon);
-        box.addView(iconRow);
+        // 图标选择放在弹窗最上方
+        box.addView(iconRow, 0);
 
         android.widget.ScrollView newProjectScroll = new android.widget.ScrollView(this);
         newProjectScroll.addView(box);
@@ -686,9 +795,17 @@ public class MainActivity extends ThemedActivity {
                                 .show();
                         return;
                     }
-                    String kind = viewRadio.isChecked() ? "view"
-                            : (guiRadio.isChecked() ? "game"
-                            : (consoleRadio.isChecked() ? "console" : "native"));
+                    boolean cmdMode = modeSeg.selected == 0;
+                    String kind;
+                    boolean minimal = false;
+                    if (cmdMode) {
+                        kind = "native";
+                        minimal = cmdGroup.getCheckedRadioButtonId() == cmdMinimalRadio.getId();
+                    } else {
+                        int visId = visGroup.getCheckedRadioButtonId();
+                        kind = visId == viewRadio.getId() ? "view"
+                                : (visId == gameRadio.getId() ? "game" : "console");
+                    }
                     String zigVer = zigIdToVersion.get(zigGroup.getCheckedRadioButtonId());
                     if (zigVer == null || !zigInstalled.contains(zigVer)) {
                         new AlertDialog.Builder(this)
@@ -700,7 +817,7 @@ public class MainActivity extends ThemedActivity {
                                 .show();
                         return;
                     }
-                    doCreateProject(nameText, p, ver, kind, zigVer);
+                    doCreateProject(nameText, p, ver, kind, zigVer, minimal);
                 })
                 .setNegativeButton("取消", (dialog, which) -> {
                     pendingNewIconUri = null;
@@ -712,7 +829,8 @@ public class MainActivity extends ThemedActivity {
     }
 
     /** 校验通过后真正建项目：切版本、建目录、带模板、写配置并进入项目。 */
-    private void doCreateProject(String nameText, String p, String ver, String kind, String zigVer) {
+    private void doCreateProject(String nameText, String p, String ver, String kind, String zigVer,
+                                 boolean minimal) {
         boolean isNative = "native".equals(kind);
         // 创建即切到项目所选版本，保证后续 zig init / 编译用的是同一工具链
         if (!zigVer.isEmpty())
@@ -724,9 +842,12 @@ public class MainActivity extends ThemedActivity {
             return;
         }
         // 按所选类型复制模板（gui=core/+ui/，console=core/+app.zig）；
-        // 原生zig 不预设文件：空目录创建后跳终端 zig init 生成结构
+        // 命令行默认：空目录创建后跳终端 zig init 生成结构
+        // 命令行极简：直接放 build.zig + src/main.zig
         // 项目名与应用名统一，config.json 里的 appName 就是项目名
         if (!isNative && !copyTemplate(dir, nameText, kind))
+            writeSample(new File(dir, "main.zig"));
+        if (isNative && minimal && !copyMinimalTemplate(dir, nameText, zigVer))
             writeSample(new File(dir, "main.zig"));
         // 图标只服务于 APK 打包/列表缩略图：
         // 原生 zig 项目产物是 .so，不参与 APK 打包，用户没选图标就不生成 icon.png
@@ -738,12 +859,195 @@ public class MainActivity extends ThemedActivity {
         pendingNewIconUri = null;
         newIconPreview = null;
         refresh();
-        if (isNative) {
+        if (isNative && !minimal) {
+            // 命令行默认：进终端 zig init
             openTerminalForInit(dir);
         } else {
-            // 应用 / 游戏 / 纯终端：创建后直接进入编辑页
+            // 极简模板 / 应用 / 游戏 / 终端UI：结构已就绪，直接进编辑页
             openProject(dir);
         }
+    }
+
+    /** 在 Zig 版本单选组里选中指定版本；版本不在列表或为空时保持原样。 */
+    private void checkZigVersion(RadioGroup group, java.util.Map<Integer, String> map,
+                                 String version) {
+        if (version == null || version.isEmpty()) return;
+        for (java.util.Map.Entry<Integer, String> e : map.entrySet()) {
+            if (e.getValue().equals(version)) {
+                group.check(e.getKey());
+                return;
+            }
+        }
+    }
+
+    /** 0.17.x 后面的「!」按钮：只给命令行项目说明原生链路失败的原因。 */
+    private TextView addZigTip(RadioGroup group) {
+        TextView tip = new TextView(this);
+        tip.setText("!");
+        tip.setTextSize(11);
+        tip.setGravity(android.view.Gravity.CENTER);
+        tip.setTextColor(ThemeSettings.color(this, R.attr.palette_on_surface_variant));
+        tip.setBackgroundResource(R.drawable.bg_tip_dot);
+        LinearLayout.LayoutParams lp =
+                new LinearLayout.LayoutParams(dp(18), dp(18));
+        lp.setMarginStart(dp(2));
+        lp.gravity = android.view.Gravity.CENTER_VERTICAL;
+        tip.setLayoutParams(lp);
+        tip.setOnClickListener(x -> new AlertDialog.Builder(this)
+                .setTitle("命令行项目使用 Zig 0.17.1")
+                .setMessage("建议使用 Zig 0.16.0。\n\n"
+                        + "命令行项目（默认 / 极简模板）会在 Ubuntu 里执行 zig build run："
+                        + "目标是原生 Linux，链接 rootfs 的 glibc，并在 proot 中直接运行产物。\n\n"
+                        + "0.17.1 是开发中的大版本，对运行环境要求更高，部分手机可能失败：\n"
+                        + "· 内核较旧或系统限制 proot / ptrace，编译进程被中断；\n"
+                        + "· rootfs 的 glibc 与编译器不匹配，链接或运行时报错；\n"
+                        + "· 内存较小，链接阶段被系统杀掉；\n"
+                        + "· 0.17.x 的 zig init 在个别环境会崩溃。\n\n"
+                        + "在电脑模拟器里（x86-64 CPU 架构）可以编译成功。\n\n"
+                        + "可视化项目（应用 / 游戏 / 终端UI）走 Android 交叉编译，"
+                        + "不依赖这些环境，可以继续使用 0.17.1。")
+                .setPositiveButton("知道了", null)
+                .show());
+        group.addView(tip);
+        return tip;
+    }
+
+    /** 分段控件上方的分组小标题（参考示例图：标题在上、控件在下）。 */
+    private TextView sectionCaption(String text) {
+        TextView caption = new TextView(this);
+        caption.setText(text);
+        caption.setTextSize(12);
+        caption.setTextColor(ThemeSettings.color(this, R.attr.palette_on_surface_variant));
+        caption.setPadding(0, dp(14), 0, 0);
+        return caption;
+    }
+
+    /** 分段控件：圆角容器 + 可滑动的高亮块，切换时滑块和文字颜色都做过渡。 */
+    private final class Segmented {
+        final FrameLayout root;
+        final TextView[] items;
+        final View thumb;
+        private final LinearLayout itemsRow;
+        int selected;
+        private OnSegmentChanged listener;
+        private ValueAnimator colorAnim;
+
+        Segmented(String[] labels, int defaultIndex) {
+            root = new FrameLayout(MainActivity.this);
+            int inner = dp(4);
+            root.setPadding(inner, inner, inner, inner);
+            root.setBackgroundResource(R.drawable.m3_segment_outer);
+
+            // 白色外壳里嵌一条灰色轨道，选中块是带细边和阴影的白色胶囊
+            View track = new View(MainActivity.this);
+            track.setBackgroundResource(R.drawable.m3_segment_track);
+            root.addView(track, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT));
+
+            thumb = new View(MainActivity.this);
+            thumb.setBackgroundResource(R.drawable.m3_segment_thumb);
+            thumb.setElevation(dp(2));
+            root.addView(thumb, new FrameLayout.LayoutParams(0,
+                    FrameLayout.LayoutParams.MATCH_PARENT));
+
+            itemsRow = new LinearLayout(MainActivity.this);
+            itemsRow.setOrientation(LinearLayout.HORIZONTAL);
+            // 滑块有 elevation，必须把文字层抬得更高，否则选中项的文字会被滑块盖住
+            itemsRow.setElevation(dp(4));
+            root.addView(itemsRow, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT));
+
+            items = new TextView[labels.length];
+            for (int i = 0; i < labels.length; i++) {
+                final int index = i;
+                TextView item = new TextView(MainActivity.this);
+                item.setText(labels[i]);
+                item.setTextSize(13);
+                item.setGravity(Gravity.CENTER);
+                item.setPadding(0, dp(7), 0, dp(7));
+                item.setOnClickListener(v -> select(index, true));
+                items[i] = item;
+                itemsRow.addView(item, new LinearLayout.LayoutParams(0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            }
+            selected = -1;
+            select(defaultIndex, false);
+            // 首次布局完成后把滑块放到正确位置（构造时宽度还是 0）
+            root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                if (r - l != or - ol || b - t != ob - ot) placeThumb(selected, false);
+            });
+        }
+
+        void setListener(OnSegmentChanged l) {
+            listener = l;
+        }
+
+        void select(int index, boolean notify) {
+            if (index < 0 || index >= items.length) return;
+            int old = selected;
+            selected = index;
+            boolean animate = notify && old >= 0 && old != index;
+            placeThumb(index, animate);
+            tintItems(index, animate);
+            if (notify && listener != null) listener.onChanged(index);
+        }
+
+        private int itemWidth() {
+            int w = root.getWidth() - root.getPaddingLeft() - root.getPaddingRight();
+            return items.length == 0 ? 0 : w / items.length;
+        }
+
+        private void placeThumb(int index, boolean animate) {
+            int w = itemWidth();
+            if (w <= 0) return;
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) thumb.getLayoutParams();
+            if (lp.width != w) {
+                lp.width = w;
+                thumb.setLayoutParams(lp);
+            }
+            float target = index * w;
+            thumb.animate().cancel();
+            if (animate) {
+                thumb.animate().translationX(target).setDuration(180)
+                        .setInterpolator(new DecelerateInterpolator()).start();
+            } else {
+                thumb.setTranslationX(target);
+            }
+        }
+
+        private void tintItems(int index, boolean animate) {
+            // 选中块是深色，文字用 onPrimary；未选中为白底灰字
+            int on = ThemeSettings.color(MainActivity.this, R.attr.palette_on_primary);
+            int off = ThemeSettings.color(MainActivity.this, R.attr.palette_on_surface_variant);
+            if (colorAnim != null) colorAnim.cancel();
+            if (!animate) {
+                for (int i = 0; i < items.length; i++)
+                    items[i].setTextColor(i == index ? on : off);
+                return;
+            }
+            final int[] from = new int[items.length];
+            final int[] to = new int[items.length];
+            for (int i = 0; i < items.length; i++) {
+                from[i] = items[i].getCurrentTextColor();
+                to[i] = i == index ? on : off;
+            }
+            final ArgbEvaluator evaluator = new ArgbEvaluator();
+            colorAnim = ValueAnimator.ofFloat(0f, 1f);
+            colorAnim.setDuration(180);
+            colorAnim.addUpdateListener(a -> {
+                float f = (float) a.getAnimatedValue();
+                for (int i = 0; i < items.length; i++) {
+                    items[i].setTextColor((Integer) evaluator.evaluate(f, from[i], to[i]));
+                }
+            });
+            colorAnim.start();
+        }
+    }
+
+    private interface OnSegmentChanged {
+        void onChanged(int index);
     }
 
     /** 弹窗里加「标签 + 输入框」一组（输入框有默认值时提示语看不见，所以用独立标签）。 */
@@ -1714,14 +2018,39 @@ public class MainActivity extends ThemedActivity {
             if (icon != null) o.put("icon", icon);
             if (kind != null) o.put("kind", kind);
             if (zigVersion != null && !zigVersion.isEmpty()) o.put("zigVersion", zigVersion);
-            try (FileOutputStream out = new FileOutputStream(new File(dir, CONFIG_NAME))) {
-                out.write(o.toString(2).getBytes(StandardCharsets.UTF_8));
-            }
-            File old = new File(dir, CONFIG_OLD);
-            if (old.isFile()) old.delete();
+            writeConfigAtomic(dir, o);
         } catch (Exception e) {
+            Log.w(TAG, "写入项目配置失败：" + dir, e);
             Toast.makeText(this, "写入配置失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
         }
+    }
+
+    /**
+     * 原子写 config.json：先写同目录 .tmp，再 rename 覆盖目标文件。
+     * 编辑器保存源码已用同样的做法；配置直接覆盖会在写一半被杀进程时留下截断文件，
+     * 导致项目名/类型/Zig 版本全部读不出来。
+     */
+    private static void writeConfigAtomic(File dir, org.json.JSONObject o) throws IOException {
+        File target = new File(dir, CONFIG_NAME);
+        File tmp = new File(dir, CONFIG_NAME + ".tmp");
+        byte[] bytes;
+        try {
+            bytes = o.toString(2).getBytes(StandardCharsets.UTF_8);
+        } catch (org.json.JSONException e) {
+            throw new IOException("配置序列化失败", e);
+        }
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            out.write(bytes);
+        }
+        if (!tmp.renameTo(target)) {
+            // 极少数文件系统不允许覆盖式 rename，退化为直接覆写
+            try (FileOutputStream out = new FileOutputStream(target)) {
+                out.write(bytes);
+            }
+            if (tmp.exists() && !tmp.delete()) tmp.deleteOnExit();
+        }
+        File old = new File(dir, CONFIG_OLD);
+        if (old.isFile()) old.delete();
     }
 
     /** 新项目默认图标：从 APK 内置资源复制一份到项目根目录 icon.png。 */
@@ -1843,12 +2172,9 @@ public class MainActivity extends ThemedActivity {
                 o.put("kind", m[3] != null ? m[3] : "gui");
             }
             o.put("icon", DEFAULT_ICON_FILE);
-            try (FileOutputStream out = new FileOutputStream(new File(dir, CONFIG_NAME))) {
-                out.write(o.toString(2).getBytes(StandardCharsets.UTF_8));
-            }
-            File old = new File(dir, CONFIG_OLD);
-            if (old.isFile()) old.delete();
+            writeConfigAtomic(dir, o);
         } catch (Exception e) {
+            Log.w(TAG, "更新项目图标配置失败：" + dir, e);
             Toast.makeText(this, "更新配置失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
@@ -1870,6 +2196,64 @@ public class MainActivity extends ThemedActivity {
                     Toast.LENGTH_LONG).show();
             return false;
         }
+    }
+
+    /** 命令行 → 极简模板：按所选 Zig 版本取对应模板（0.17 起 main 签名不同）。 */
+    private boolean copyMinimalTemplate(File dir, String projectName, String zigVer) {
+        String folder = minimalTemplateFolder(zigVer);
+        try {
+            copyAssetFile("bundled/template-minimal/" + folder + "/build.zig",
+                    new File(dir, "build.zig"),
+                    "__PROJECT_NAME__", zigArtifactName(projectName));
+            copyAssetFile("bundled/template-minimal/" + folder + "/build.zig.zon",
+                    new File(dir, "build.zig.zon"), null, null);
+            copyAssetFile("bundled/template-minimal/" + folder + "/src/main.zig",
+                    new File(dir, "src/main.zig"), null, null);
+            copyAssetFile("bundled/template-minimal/" + folder + "/src/root.zig",
+                    new File(dir, "src/root.zig"), null, null);
+            return true;
+        } catch (IOException e) {
+            Toast.makeText(this, "复制极简模板失败：" + e.getMessage(),
+                    Toast.LENGTH_LONG).show();
+            return false;
+        }
+    }
+
+    /** 极简模板按 Zig 大版本分组：0.15 / 0.16 / 0.17+。 */
+    private static String minimalTemplateFolder(String zigVer) {
+        String v = zigVer == null ? "" : zigVer;
+        if (v.startsWith("0.17") || v.startsWith("0.18") || v.startsWith("0.19")) {
+            return "0.17.1";
+        }
+        if (v.startsWith("0.15")) return "0.15.2";
+        return "0.16.0";
+    }
+
+    /** 复制单个 asset 文件到目标路径，可选做一次文本替换。 */
+    private void copyAssetFile(String asset, File dst, String from, String to) throws IOException {
+        if (dst.getParentFile() != null) dst.getParentFile().mkdirs();
+        try (java.io.InputStream in = getAssets().open(asset)) {
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+            byte[] data = bo.toByteArray();
+            if (from != null) {
+                String s = new String(data, StandardCharsets.UTF_8).replace(from, to);
+                data = s.getBytes(StandardCharsets.UTF_8);
+            }
+            try (FileOutputStream out = new FileOutputStream(dst)) {
+                out.write(data);
+            }
+        }
+    }
+
+    /** build.zig 里的可执行文件名：只保留 ASCII 字母数字和 _-。 */
+    private static String zigArtifactName(String name) {
+        String s = name == null ? "" : name.trim().replaceAll("[^A-Za-z0-9_-]", "_");
+        if (s.isEmpty()) s = "app";
+        if (Character.isDigit(s.charAt(0))) s = "_" + s;
+        return s;
     }
 
     /** 原生 zig 项目：创建后跳终端，在项目目录里 zig init 生成结构（不预设模板文件）。 */

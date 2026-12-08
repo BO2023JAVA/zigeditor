@@ -32,9 +32,21 @@
                 android:textStyle="bold" />
 
             <ImageButton
+                android:id="@+id/terminal_cmds"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="命令手册"
+                android:padding="5dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_cmd_book"
+                android:tint="#FFFFFF" />
+
+            <ImageButton
                 android:id="@+id/terminal_env_help"
                 android:layout_width="28dp"
                 android:layout_height="28dp"
+                android:layout_marginStart="4dp"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
                 android:contentDescription="运行环境详情"
                 android:padding="5dp"

@@ -1,5 +1,6 @@
 package com.microui.zigeditor;
 
+import android.animation.ValueAnimator;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -11,21 +12,25 @@ import android.os.Bundle;
 import android.text.InputType;
 import android.text.Spannable;
 import android.text.SpannableString;
+import android.text.TextUtils;
 import android.text.method.LinkMovementMethod;
 import android.text.style.ImageSpan;
 import android.text.style.URLSpan;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.AbsListView;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
-import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Switch;
@@ -56,7 +61,9 @@ import io.github.rosemoe.sora.langs.textmate.TextMateLanguage;
 import io.github.rosemoe.sora.langs.textmate.registry.ThemeRegistry;
 import io.github.rosemoe.sora.text.Content;
 import io.github.rosemoe.sora.text.ContentIO;
+import io.github.rosemoe.sora.text.Cursor;
 import io.github.rosemoe.sora.widget.CodeEditor;
+import io.github.rosemoe.sora.widget.EditorScroller;
 
 /**
  * 代码编辑页：sora-editor + Zig TextMate 高亮 + UTF-8 原子保存。
@@ -73,17 +80,32 @@ public class EditorActivity extends ThemedActivity implements DrawerRootLayout.L
     private TextView fileName;
     private ImageButton btnUndo, btnRedo;
     private AlertDialog settingsDialog;
+    /** 右上角圆角菜单与主题二级菜单。 */
+    private android.widget.PopupWindow topMenuPopup;
+    private android.widget.PopupWindow themeMenuPopup;
     private File projectDir;
     private File file;
     private boolean loaded;
 
     private View drawer, scrim;
     private boolean drawerOpen;
+    /** 上次按返回键的时间：2 秒内再按一次才真正退出编辑页。 */
+    private long lastBackPress;
 
     private ListView tree;
     private TreeAdapter treeAdapter;
     private final List<Node> nodes = new ArrayList<>();
     private final Set<String> expandedDirs = new HashSet<>();
+    /** 编辑区上方的标签栏：正在打开的文件（顺序即打开顺序），点击切换。 */
+    private HorizontalScrollView tabScroll;
+    private LinearLayout tabBar;
+    private View tabDivider;
+    /** 当前标签的滑块高亮及其位置（像素），用于切换时从旧位置滑过去。 */
+    private View tabIndicator;
+    private int indicatorX, indicatorWidth;
+    private boolean indicatorPlaced;
+    /** 每个标签自己的 Content（撤销/重做栈跟着 Content 走）以及滚动、光标位置。 */
+    private final List<TabState> openTabs = new ArrayList<>();
     /**
      * 当前选中项（文件或文件夹），同一时刻只有一个高亮，和 VSCode 一致；
      * 「新建」落在它所在的文件夹里（没选中时落在项目根目录）。
@@ -118,6 +140,10 @@ public class EditorActivity extends ThemedActivity implements DrawerRootLayout.L
         fileName = findViewById(R.id.file_name);
         editor = findViewById(R.id.editor);
         editor.setLineNumberEnabled(true);
+        tabScroll = findViewById(R.id.tab_scroll);
+        tabBar = findViewById(R.id.tab_bar);
+        tabDivider = findViewById(R.id.tab_divider);
+        tabIndicator = findViewById(R.id.tab_indicator);
 
         drawer = findViewById(R.id.drawer);
         scrim = findViewById(R.id.drawer_scrim);
@@ -259,31 +285,221 @@ public class EditorActivity extends ThemedActivity implements DrawerRootLayout.L
         return zigs[0];
     }
 
+    /** 一个打开标签的全部状态：Content 里带着这个文件的撤销/重做栈。 */
+    private static class TabState {
+        File file;
+        final Content content;
+        int scrollY;
+        int cursorLine;
+        int cursorColumn;
+
+        TabState(File file, Content content) {
+            this.file = file;
+            this.content = content;
+        }
+    }
+
     private void openFile(File f) {
         if (f.equals(file) && loaded) {
             // 同一个文件已打开：仍要把单选高亮刷回来（长按别的文件后取消弹窗会出现选中错位）
             selectedNode = f;
             if (treeAdapter != null) treeAdapter.notifyDataSetChanged();
+            refreshTabs();
             return;
         }
         save(false);
+        stashEditorState();
+        TabState tab = findTab(f);
+        if (tab == null) {
+            Content content = readContent(f);
+            if (content == null) return;
+            tab = new TabState(f, content);
+            openTabs.add(tab);
+        }
         file = f;
         selectedNode = f;      // 打开文件时同步单选高亮
         fileName.setText(f.getName());
-        load();
+        // 直接采用这个标签的 Content：文本、撤销重做栈都跟着回来
+        editor.setText(tab.content);
+        loaded = true;
+        restoreEditorState(tab);
+        updateUndoRedo();
         if (treeAdapter != null) treeAdapter.notifyDataSetChanged();
+        refreshTabs();
     }
 
-    private void load() {
-        loaded = false;
-        if (file == null) return;
-        try (FileInputStream in = new FileInputStream(file)) {
-            Content content = ContentIO.createFrom(in, StandardCharsets.UTF_8);
-            editor.setText(content);
-            loaded = true;
+    /** 从磁盘读取一个新 Content；失败时提示并返回 null。 */
+    private Content readContent(File f) {
+        try (FileInputStream in = new FileInputStream(f)) {
+            return ContentIO.createFrom(in, StandardCharsets.UTF_8);
         } catch (IOException e) {
             Toast.makeText(this, "读取失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+            return null;
         }
+    }
+
+    /** 切走之前把当前文件的滚动位置和光标位置记到它的标签上。 */
+    private void stashEditorState() {
+        if (file == null || !loaded) return;
+        TabState tab = findTab(file);
+        if (tab == null) return;
+        tab.scrollY = editor.getScroller().getCurrY();
+        Cursor c = editor.getCursor();
+        if (c != null) {
+            tab.cursorLine = c.getLeftLine();
+            tab.cursorColumn = c.getLeftColumn();
+        }
+    }
+
+    /** 切回来时恢复光标和滚动位置。 */
+    private void restoreEditorState(TabState tab) {
+        int lines = tab.content.getLineCount();
+        int line = Math.min(Math.max(tab.cursorLine, 0), Math.max(lines - 1, 0));
+        int column = Math.min(Math.max(tab.cursorColumn, 0),
+                Math.max(tab.content.getColumnCount(line), 0));
+        editor.setSelection(line, column);
+        final int y = Math.max(tab.scrollY, 0);
+        editor.post(() -> {
+            EditorScroller sc = editor.getScroller();
+            sc.forceFinished(true);
+            sc.startScroll(0, y, 0, 0);
+            editor.invalidate();
+        });
+    }
+
+    // ---------------------------------------------------------------- 标签栏
+
+    private TabState findTab(File f) {
+        String p = f.getAbsolutePath();
+        for (TabState t : openTabs) if (t.file.getAbsolutePath().equals(p)) return t;
+        return null;
+    }
+
+    /** 重建标签栏；滑块从原来的位置动画滑到当前标签。 */
+    private void refreshTabs() {
+        if (tabBar == null) return;
+        tabBar.removeAllViews();
+        boolean show = !openTabs.isEmpty();
+        tabScroll.setVisibility(show ? View.VISIBLE : View.GONE);
+        tabDivider.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (!show) {
+            indicatorPlaced = false;
+            return;
+        }
+        int activeIndex = 0;
+        for (int i = 0; i < openTabs.size(); i++) {
+            TabState tab = openTabs.get(i);
+            boolean active = tab.file.equals(file);
+            tabBar.addView(createTabView(tab.file, active));
+            if (active) activeIndex = i;
+        }
+        // 等布局算完宽度后再定位滑块，并让当前标签滚动到可见区域
+        final int idx = activeIndex;
+        tabScroll.post(() -> {
+            View v = tabBar.getChildAt(idx);
+            if (v == null) return;
+            moveIndicator(v.getLeft(), v.getWidth());
+            tabScroll.smoothScrollTo(Math.max(0, v.getLeft() - dp(8)), 0);
+        });
+    }
+
+    /** 滑块移动到指定区间；第一次定位直接跳，之后用动画滑过去。 */
+    private void moveIndicator(int x, int width) {
+        final int fromX = indicatorX, fromW = indicatorWidth;
+        if (!indicatorPlaced || fromW == 0) {
+            setIndicatorBounds(x, width);
+            indicatorPlaced = true;
+            return;
+        }
+        if (fromX == x && fromW == width) return;
+        ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
+        anim.setDuration(180);
+        anim.setInterpolator(new DecelerateInterpolator());
+        anim.addUpdateListener(a -> {
+            float f = a.getAnimatedFraction();
+            setIndicatorBounds(Math.round(fromX + (x - fromX) * f),
+                    Math.round(fromW + (width - fromW) * f));
+        });
+        anim.start();
+    }
+
+    private void setIndicatorBounds(int x, int width) {
+        indicatorX = x;
+        indicatorWidth = width;
+        FrameLayout.LayoutParams lp =
+                (FrameLayout.LayoutParams) tabIndicator.getLayoutParams();
+        lp.leftMargin = x;
+        lp.width = width;
+        tabIndicator.setLayoutParams(lp);
+    }
+
+    private View createTabView(File f, boolean active) {
+        LinearLayout item = new LinearLayout(this);
+        item.setOrientation(LinearLayout.HORIZONTAL);
+        item.setGravity(Gravity.CENTER_VERTICAL);
+        item.setPadding(dp(10), dp(4), dp(4), dp(4));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMarginEnd(dp(4));
+        item.setLayoutParams(lp);
+        item.setOnClickListener(v -> openFile(f));
+
+        TextView name = new TextView(this);
+        name.setText(f.getName());
+        name.setTextSize(13);
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        name.setMaxWidth(dp(150));
+        name.setTextColor(active ? palette(R.attr.palette_on_secondary_container)
+                : palette(R.attr.palette_on_surface_variant));
+        if (active) name.setTypeface(null, Typeface.BOLD);
+        item.addView(name);
+
+        TextView close = new TextView(this);
+        close.setText("×");
+        close.setTextSize(15);
+        close.setTextColor(palette(R.attr.palette_on_surface_variant));
+        close.setPadding(dp(6), 0, dp(4), dp(1));
+        close.setOnClickListener(v -> closeTab(f));
+        item.addView(close);
+        return item;
+    }
+
+    /** 关闭标签；关的是当前文件时切到相邻标签，全部关掉就回到未选择状态。 */
+    private void closeTab(File f) {
+        int idx = -1;
+        String p = f.getAbsolutePath();
+        for (int i = 0; i < openTabs.size(); i++)
+            if (openTabs.get(i).file.getAbsolutePath().equals(p)) { idx = i; break; }
+        if (idx < 0) return;
+        boolean active = f.equals(file);
+        if (active) save(false);
+        openTabs.remove(idx);
+        if (!active) {
+            refreshTabs();
+            return;
+        }
+        if (openTabs.isEmpty()) {
+            file = null;
+            loaded = false;
+            selectedNode = null;
+            editor.setText("");
+            fileName.setText("未选择文件");
+            if (treeAdapter != null) treeAdapter.notifyDataSetChanged();
+            refreshTabs();
+            return;
+        }
+        File next = openTabs.get(Math.min(idx, openTabs.size() - 1)).file;
+        file = null;   // 避免 openFile 里对刚关掉的文件做保存
+        loaded = false;
+        openFile(next);
+    }
+
+    private int palette(int attr) {
+        TypedValue tv = new TypedValue();
+        getTheme().resolveAttribute(attr, tv, true);
+        return tv.resourceId != 0
+                ? getResources().getColor(tv.resourceId, getTheme()) : tv.data;
     }
 
     /**
@@ -384,7 +600,14 @@ public class EditorActivity extends ThemedActivity implements DrawerRootLayout.L
             closeDrawer();
             return;
         }
-        super.onBackPressed();
+        long now = System.currentTimeMillis();
+        if (now - lastBackPress <= 2000) {
+            lastBackPress = 0;
+            super.onBackPressed();
+            return;
+        }
+        lastBackPress = now;
+        Toast.makeText(this, "连续2次返回退出项目", Toast.LENGTH_SHORT).show();
     }
 
     // ---------------------------------------------------------------- 侧滑栏
@@ -921,31 +1144,84 @@ public class EditorActivity extends ThemedActivity implements DrawerRootLayout.L
         return readProjectConfig().optString("kind", "");
     }
 
-    /** 编辑页右上角菜单：编辑器设置 / 主题（二级：跟随系统、配色方案、代码配色）/ 运行键参数 / 更新版本 / 关于。 */
+    /** 编辑页右上角菜单：编辑器设置 / 主题（二级）/ 运行键参数 / 字符快捷键 / 更新版本 / 关于。 */
     private void showTopMenu(View anchor) {
-        PopupMenu pm = new PopupMenu(this, anchor);
-        pm.getMenu().add("编辑器设置");
-        android.view.SubMenu themeMenu = pm.getMenu().addSubMenu("主题");
-        themeMenu.add("夜间模式跟随系统");
-        themeMenu.add("配色方案");
-        themeMenu.add("代码配色");
-        pm.getMenu().add("运行键参数");
-        pm.getMenu().add("字符快捷键");
-        pm.getMenu().add("更新版本");
-        pm.getMenu().add("关于");
-        pm.setOnMenuItemClickListener(item -> {
-            String title = item.getTitle().toString();
-            if ("编辑器设置".equals(title)) showEditorSettings();
-            else if ("夜间模式跟随系统".equals(title)) showFollowSystemSettings();
-            else if ("配色方案".equals(title)) showSchemeSettings();
-            else if ("代码配色".equals(title)) showSyntaxSettings();
-            else if ("运行键参数".equals(title)) showRunSettings();
-            else if ("字符快捷键".equals(title)) showCharKeySettings();
-            else if ("更新版本".equals(title)) showUpdateDialog();
-            else if ("关于".equals(title)) showDonateDialog();
-            return true;
-        });
-        pm.show();
+        dismissMenus();
+        android.widget.LinearLayout card = menuCard();
+        addMenuRow(card, "编辑器设置", v -> { dismissMenus(); showEditorSettings(); });
+        addMenuRow(card, "主题", this::showThemeMenu);
+        addMenuRow(card, "运行键参数", v -> { dismissMenus(); showRunSettings(); });
+        addMenuRow(card, "字符快捷键", v -> { dismissMenus(); showCharKeySettings(); });
+        addMenuRow(card, "更新版本", v -> { dismissMenus(); showUpdateDialog(); });
+        addMenuRow(card, "关于", v -> { dismissMenus(); showDonateDialog(); });
+
+        topMenuPopup = buildMenuPopup(card);
+        // 菜单右边缘对齐 ⋮ 按钮，再向下留一点间距
+        topMenuPopup.showAsDropDown(anchor,
+                anchor.getWidth() - dp(200) - dp(4), dp(4));
+    }
+
+    /** 主题二级菜单：夜间模式跟随系统 / 配色方案 / 代码配色。 */
+    private void showThemeMenu(View row) {
+        android.widget.LinearLayout card = menuCard();
+        addMenuRow(card, "夜间模式跟随系统", v -> { dismissMenus(); showFollowSystemSettings(); });
+        addMenuRow(card, "配色方案", v -> { dismissMenus(); showSchemeSettings(); });
+        addMenuRow(card, "代码配色", v -> { dismissMenus(); showSyntaxSettings(); });
+        themeMenuPopup = buildMenuPopup(card);
+        // 主菜单靠右边缘，二级菜单往左弹
+        themeMenuPopup.showAsDropDown(row, -dp(200) - dp(2), -dp(6));
+    }
+
+    private void dismissMenus() {
+        if (themeMenuPopup != null && themeMenuPopup.isShowing()) themeMenuPopup.dismiss();
+        if (topMenuPopup != null && topMenuPopup.isShowing()) topMenuPopup.dismiss();
+        themeMenuPopup = null;
+        topMenuPopup = null;
+    }
+
+    /** 圆角描边卡片背景，和命令手册 / 设置页保持同一套风格。 */
+    private android.graphics.drawable.GradientDrawable menuCardBackground() {
+        android.graphics.drawable.GradientDrawable bg =
+                new android.graphics.drawable.GradientDrawable();
+        bg.setColor(ThemeSettings.color(this, R.attr.palette_surface));
+        bg.setCornerRadius(dp(16));
+        bg.setStroke(dp(1), ThemeSettings.color(this, R.attr.palette_outline_variant));
+        return bg;
+    }
+
+    private android.widget.LinearLayout menuCard() {
+        android.widget.LinearLayout card = new android.widget.LinearLayout(this);
+        card.setOrientation(android.widget.LinearLayout.VERTICAL);
+        card.setPadding(dp(4), dp(6), dp(4), dp(6));
+        card.setBackground(menuCardBackground());
+        card.setClipToOutline(true);
+        return card;
+    }
+
+    private View addMenuRow(android.widget.LinearLayout card, String text,
+                            View.OnClickListener onClick) {
+        TextView row = new TextView(this);
+        row.setText(text);
+        row.setTextSize(15);
+        row.setTextColor(ThemeSettings.color(this, R.attr.palette_on_surface));
+        row.setPadding(dp(18), dp(12), dp(18), dp(12));
+        row.setOnClickListener(onClick);
+        android.util.TypedValue tv = new android.util.TypedValue();
+        if (getTheme().resolveAttribute(android.R.attr.selectableItemBackground, tv, true)) {
+            row.setBackgroundResource(tv.resourceId);
+        }
+        card.addView(row);
+        return row;
+    }
+
+    private android.widget.PopupWindow buildMenuPopup(View content) {
+        android.widget.PopupWindow popup = new android.widget.PopupWindow(content,
+                dp(200), ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        // 透明背景用于点外部关闭，视觉背景由卡片自己画
+        popup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
+        popup.setOutsideTouchable(true);
+        popup.setElevation(dp(8));
+        return popup;
     }
 
     /** 夜间模式是否跟随系统：默认不跟随，不跟随时由侧滑栏开关手动切换。 */
@@ -1008,31 +1284,34 @@ public class EditorActivity extends ThemedActivity implements DrawerRootLayout.L
         ScrollView scroll = new ScrollView(this);
         android.widget.LinearLayout box = new android.widget.LinearLayout(this);
         box.setOrientation(android.widget.LinearLayout.VERTICAL);
-        box.setPadding(dp(4), dp(8), dp(4), dp(12));
+        box.setPadding(dp(12), dp(0), dp(12), dp(12));
         scroll.addView(box);
 
         box.addView(sectionHeader("显示"));
-        box.addView(switchRow("自动换行", p.getBoolean(KEY_WORDWRAP, DEF_WORDWRAP), KEY_WORDWRAP));
-        box.addView(switchRow("显示行号", p.getBoolean(KEY_LINE_NUMBER, DEF_LINE_NUMBER), KEY_LINE_NUMBER));
-        box.addView(switchRow("高亮当前行", p.getBoolean(KEY_HIGHLIGHT_LINE, DEF_HIGHLIGHT_LINE), KEY_HIGHLIGHT_LINE));
-        box.addView(switchRow("高亮括号对", p.getBoolean(KEY_HIGHLIGHT_BRACKET, DEF_HIGHLIGHT_BRACKET), KEY_HIGHLIGHT_BRACKET));
-        box.addView(switchRow("显示空白字符", p.getBoolean(KEY_WHITESPACE, DEF_WHITESPACE), KEY_WHITESPACE));
-        box.addView(switchRow("字体连字", p.getBoolean(KEY_LIGATURE, DEF_LIGATURE), KEY_LIGATURE));
-        box.addView(seekRow("字体大小", "sp", MIN_TEXT_SIZE, MAX_TEXT_SIZE,
-                p.getInt(KEY_TEXT_SIZE, DEF_TEXT_SIZE), KEY_TEXT_SIZE));
-        box.addView(seekRow("行间距", "dp", MIN_LINE_SPACING, MAX_LINE_SPACING,
-                p.getInt(KEY_LINE_SPACING, DEF_LINE_SPACING), KEY_LINE_SPACING));
+        box.addView(card(
+                switchRow("自动换行", p.getBoolean(KEY_WORDWRAP, DEF_WORDWRAP), KEY_WORDWRAP),
+                switchRow("显示行号", p.getBoolean(KEY_LINE_NUMBER, DEF_LINE_NUMBER), KEY_LINE_NUMBER),
+                switchRow("高亮当前行", p.getBoolean(KEY_HIGHLIGHT_LINE, DEF_HIGHLIGHT_LINE), KEY_HIGHLIGHT_LINE),
+                switchRow("高亮括号对", p.getBoolean(KEY_HIGHLIGHT_BRACKET, DEF_HIGHLIGHT_BRACKET), KEY_HIGHLIGHT_BRACKET),
+                switchRow("显示空白字符", p.getBoolean(KEY_WHITESPACE, DEF_WHITESPACE), KEY_WHITESPACE),
+                switchRow("字体连字", p.getBoolean(KEY_LIGATURE, DEF_LIGATURE), KEY_LIGATURE),
+                seekRow("字体大小", "sp", MIN_TEXT_SIZE, MAX_TEXT_SIZE,
+                        p.getInt(KEY_TEXT_SIZE, DEF_TEXT_SIZE), KEY_TEXT_SIZE),
+                seekRow("行间距", "dp", MIN_LINE_SPACING, MAX_LINE_SPACING,
+                        p.getInt(KEY_LINE_SPACING, DEF_LINE_SPACING), KEY_LINE_SPACING)));
 
         box.addView(sectionHeader("编辑"));
-        box.addView(switchRow("自动缩进", p.getBoolean(KEY_AUTO_INDENT, DEF_AUTO_INDENT), KEY_AUTO_INDENT));
-        box.addView(switchRow("括号自动配对", p.getBoolean(KEY_SYMBOL_PAIR, DEF_SYMBOL_PAIR), KEY_SYMBOL_PAIR));
-        box.addView(switchRow("双指缩放字体", p.getBoolean(KEY_SCALABLE, DEF_SCALABLE), KEY_SCALABLE));
-        box.addView(seekRow("缩进宽度", "格", MIN_TAB_WIDTH, MAX_TAB_WIDTH,
-                p.getInt(KEY_TAB_WIDTH, DEF_TAB_WIDTH), KEY_TAB_WIDTH));
+        box.addView(card(
+                switchRow("自动缩进", p.getBoolean(KEY_AUTO_INDENT, DEF_AUTO_INDENT), KEY_AUTO_INDENT),
+                switchRow("括号自动配对", p.getBoolean(KEY_SYMBOL_PAIR, DEF_SYMBOL_PAIR), KEY_SYMBOL_PAIR),
+                switchRow("双指缩放字体", p.getBoolean(KEY_SCALABLE, DEF_SCALABLE), KEY_SCALABLE),
+                seekRow("缩进宽度", "格", MIN_TAB_WIDTH, MAX_TAB_WIDTH,
+                        p.getInt(KEY_TAB_WIDTH, DEF_TAB_WIDTH), KEY_TAB_WIDTH)));
 
         box.addView(sectionHeader("滚动"));
-        box.addView(switchRow("粘性滚动", p.getBoolean(KEY_STICKY_SCROLL, DEF_STICKY_SCROLL), KEY_STICKY_SCROLL));
-        box.addView(switchRow("过度滚动", p.getBoolean(KEY_OVER_SCROLL, DEF_OVER_SCROLL), KEY_OVER_SCROLL));
+        box.addView(card(
+                switchRow("粘性滚动", p.getBoolean(KEY_STICKY_SCROLL, DEF_STICKY_SCROLL), KEY_STICKY_SCROLL),
+                switchRow("过度滚动", p.getBoolean(KEY_OVER_SCROLL, DEF_OVER_SCROLL), KEY_OVER_SCROLL)));
 
         settingsDialog = new AlertDialog.Builder(this)
                 .setTitle("编辑器设置")
@@ -1054,8 +1333,29 @@ public class EditorActivity extends ThemedActivity implements DrawerRootLayout.L
         tv.setTextSize(13);
         tv.setTypeface(null, Typeface.BOLD);
         tv.setTextColor(ThemeSettings.color(this, R.attr.palette_primary));
-        tv.setPadding(dp(16), dp(14), dp(16), dp(2));
+        tv.setPadding(dp(6), dp(14), dp(6), dp(6));
         return tv;
+    }
+
+    /** 把一组设置行装进圆角描边卡片，和命令手册的列表风格一致。 */
+    private View card(View... rows) {
+        android.widget.LinearLayout card = new android.widget.LinearLayout(this);
+        card.setOrientation(android.widget.LinearLayout.VERTICAL);
+        android.graphics.drawable.GradientDrawable bg =
+                new android.graphics.drawable.GradientDrawable();
+        bg.setColor(ThemeSettings.color(this, R.attr.palette_surface));
+        bg.setCornerRadius(dp(16));
+        bg.setStroke(dp(1), ThemeSettings.color(this, R.attr.palette_outline_variant));
+        card.setBackground(bg);
+        card.setClipToOutline(true);
+        card.setPadding(0, dp(2), 0, dp(2));
+        for (View row : rows) card.addView(row);
+        android.widget.LinearLayout.LayoutParams lp =
+                new android.widget.LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(4);
+        card.setLayoutParams(lp);
+        return card;
     }
 
     private View switchRow(String title, boolean checked, final String key) {
@@ -1431,7 +1731,22 @@ public class EditorActivity extends ThemedActivity implements DrawerRootLayout.L
                         file = to;
                         fileName.setText(to.getName());
                     }
+                    // 当前打开的文件/标签可能在被改名的目录里，路径一起换
+                    String fr = from.getAbsolutePath();
+                    String toPath = to.getAbsolutePath();
+                    if (file != null) {
+                        String fp = file.getAbsolutePath();
+                        if (fp.startsWith(fr + File.separator))
+                            file = new File(toPath + fp.substring(fr.length()));
+                    }
+                    for (TabState t : openTabs) {
+                        String tp = t.file.getAbsolutePath();
+                        if (tp.equals(fr)) t.file = to;
+                        else if (tp.startsWith(fr + File.separator))
+                            t.file = new File(toPath + tp.substring(fr.length()));
+                    }
                     rebuildTree();
+                    refreshTabs();
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -1449,12 +1764,29 @@ public class EditorActivity extends ThemedActivity implements DrawerRootLayout.L
                     }
                     if (selectedNode != null && !selectedNode.exists())
                         selectedNode = null;            // 选中的东西被删了，取消选中
-                    // 当前打开的文件被删了就清空编辑区
+                    // 被删掉的标签一并移除
+                    String deletedPath = n.file.getAbsolutePath();
+                    List<TabState> keep = new ArrayList<>();
+                    for (TabState t : openTabs) {
+                        String tp = t.file.getAbsolutePath();
+                        if (!tp.equals(deletedPath) && !tp.startsWith(deletedPath + File.separator))
+                            keep.add(t);
+                    }
+                    openTabs.clear();
+                    openTabs.addAll(keep);
+                    // 当前打开的文件被删了就切到剩下的标签，没有则清空编辑区
                     if (file != null && !file.exists()) {
                         file = null;
                         loaded = false;
-                        editor.setText("");
-                        fileName.setText("未选择文件");
+                        if (!openTabs.isEmpty()) {
+                            openFile(openTabs.get(0).file);
+                        } else {
+                            editor.setText("");
+                            fileName.setText("未选择文件");
+                            refreshTabs();
+                        }
+                    } else {
+                        refreshTabs();
                     }
                     rebuildTree();
                 })

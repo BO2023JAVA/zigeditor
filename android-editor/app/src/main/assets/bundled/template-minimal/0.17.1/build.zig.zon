@@ -1,0 +1,14 @@
+.{
+    // 包名固定为 app：fingerprint 由包名决定，换成项目名会导致指纹校验失败。
+    .name = .app,
+    .version = "0.0.0",
+    .fingerprint = 0xc96e70cf32eb77c0,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}
